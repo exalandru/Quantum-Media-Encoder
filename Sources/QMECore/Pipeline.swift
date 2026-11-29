@@ -32,6 +32,14 @@ public enum PipelineError: Error, Equatable {
     case colorTagsMismatch(field: String, expected: String?, actual: String?)
     case colorTagsUnreadable
     case cancelled
+    /// Crop / output size outside what the chain can produce (named reason).
+    case invalidGeometry(String)
+    /// The source declares this color field and the recipe asks for a different
+    /// value. V1 has no gamut/transfer conversion, and a bare retag of a known
+    /// source would ship wrong colours.
+    case colorConversionUnsupported(field: String)
+    /// Metal / texture-cache interop could not run the chain.
+    case filterChainUnavailable(String)
 }
 
 extension PipelineError: LocalizedError {
@@ -57,6 +65,9 @@ extension PipelineError: LocalizedError {
         case .colorTagsMismatch(let f, let e, let a): return "Color tag \(f) mismatch: expected \(e ?? "none"), output has \(a ?? "none")"
         case .colorTagsUnreadable: return "Output color tags could not be read"
         case .cancelled: return "Cancelled"
+        case .invalidGeometry(let m): return "Invalid crop/size: \(m)"
+        case .colorConversionUnsupported(let f): return "The source declares its color \(f) and the recipe asks for a different one. Converting \(f) is not supported (only the matrix is converted); a bare retag would ship wrong colours."
+        case .filterChainUnavailable(let m): return "The Metal filter chain cannot run: \(m)"
         }
     }
 }
@@ -236,6 +247,37 @@ public enum Pipeline {
             throw PipelineError.colorTagsIncomplete(missing: missing)
         }
 
+        // --- E2: color conversion rules and geometry (all before any file exists) ---
+        // No gamut/transfer conversion in V1: retagging a field the source declares
+        // would ship wrong colours. Declaring an untagged field stays a declaration.
+        if let wanted = recipe.colorTags.primaries, let have = sourceTags.primaries, wanted != have {
+            throw PipelineError.colorConversionUnsupported(field: "primaries")
+        }
+        if let wanted = recipe.colorTags.transfer, let have = sourceTags.transfer, wanted != have {
+            throw PipelineError.colorConversionUnsupported(field: "transfer")
+        }
+        // The matrix IS converted when the source declares one and the output differs.
+        let matrixConversion = sourceTags.matrix != nil && sourceTags.matrix != expected.matrix
+        let wantsGeometry = recipe.crop != nil || recipe.size != nil
+        var chain: FilterChain?
+        var geometry: ChainGeometry?
+        if wantsGeometry || matrixConversion {
+            let resolved = try ChainGeometry.resolve(
+                sourceWidth: Int(sourceFormat.videoDimensions.width), sourceHeight: Int(sourceFormat.videoDimensions.height),
+                crop: recipe.crop, size: recipe.size, fit: recipe.fit, chroma: candidate.chroma)
+            let geometryChanges = !resolved.isIdentityGeometry
+            if geometryChanges || matrixConversion {
+                // Identity bypass is decided above; from here the Metal chain runs.
+                guard let dst = ColorMath.matrix(tag: expected.matrix),
+                      let src = ColorMath.matrix(tag: sourceTags.matrix ?? expected.matrix) else {
+                    throw PipelineError.colorConversionUnsupported(field: "matrix")
+                }
+                chain = try FilterChain(geometry: resolved, sourceFormat: candidate.osType,
+                                        destinationFormat: candidate.osType, sourceMatrix: src, destinationMatrix: dst)
+                geometry = resolved
+            }
+        }
+
         // --- Audio sources, decided by the writer below ---
         var audioSources: [AudioSource] = []
         if recipe.audio == .passthrough {
@@ -268,8 +310,8 @@ public enum Pipeline {
         let dimensions = sourceFormat.videoDimensions
         var videoSettings: [String: Any] = [
             AVVideoCodecKey: recipe.codec.fourcc,
-            AVVideoWidthKey: Int(dimensions.width),
-            AVVideoHeightKey: Int(dimensions.height),
+            AVVideoWidthKey: geometry?.outW ?? Int(dimensions.width),
+            AVVideoHeightKey: geometry?.outH ?? Int(dimensions.height),
         ]
         if let p = expected.primaries, let t = expected.transfer, let m = expected.matrix {
             videoSettings[AVVideoColorPropertiesKey] = [
@@ -285,6 +327,19 @@ public enum Pipeline {
                                                           container: recipe.container.rawValue)
         }
         writer.add(videoInput)
+        var stage: ChainStage?
+        if let chain, let geometry, let p = expected.primaries, let t = expected.transfer, let m = expected.matrix {
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: videoInput,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: candidate.osType,
+                    kCVPixelBufferWidthKey as String: geometry.outW,
+                    kCVPixelBufferHeightKey as String: geometry.outH,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                ])
+            stage = ChainStage(chain: chain, adaptor: adaptor, tags: (p, t, m))
+        }
 
         // Passthrough is decided by the writer, not by a hard-coded list.
         var audioInputs: [AVAssetWriterInput] = []
@@ -304,9 +359,13 @@ public enum Pipeline {
         // Start at the first real content, so an empty leading edit does not
         // make the decoder synthesize a frame at t = 0.
         videoReader.timeRange = CMTimeRange(start: videoStart, end: trackRange.end)
-        let videoOutput = AVAssetReaderTrackOutput(track: vtrack, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: candidate.osType,
-        ])
+        var readerSettings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: candidate.osType]
+        if stage != nil {
+            // The chain wraps the decoded planes as Metal textures: zero-copy needs IOSurface backing.
+            readerSettings[kCVPixelBufferIOSurfacePropertiesKey as String] = [:] as [String: Any]
+            readerSettings[kCVPixelBufferMetalCompatibilityKey as String] = true
+        }
+        let videoOutput = AVAssetReaderTrackOutput(track: vtrack, outputSettings: readerSettings)
         guard videoReader.canAdd(videoOutput) else { throw PipelineError.readerFailed("cannot add video output") }
         videoReader.add(videoOutput)
 
@@ -351,14 +410,18 @@ public enum Pipeline {
         let gate = ProgressGate(progress)
         let total = (trackRange.end - videoStart).seconds
         let startSeconds = videoStart.seconds
+        var mapper: (@Sendable (CMSampleBuffer) throws -> CMSampleBuffer)?
+        if let activeStage = stage {
+            mapper = { @Sendable sample in try activeStage.map(sample) }
+        }
         let videoLane = Lane(name: "video", output: videoOutput, input: videoInput, writer: writer,
-                             first: firstVideo) { sample, index in
+                             first: firstVideo, onSample: { sample, index in
             try hooks?.onVideoSample?(index)
             if total > 0 {
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
                 gate.report((pts - startSeconds) / total)
             }
-        }
+        }, mapSample: mapper)
         var lanes = [videoLane]
         for (i, input) in audioInputs.enumerated() {
             lanes.append(Lane(name: "audio\(i)", output: audioOutputs[i], input: input, writer: writer,
@@ -404,7 +467,8 @@ public enum Pipeline {
         // --- Verify from disk ---
         let verified = try await verify(part: part, recipe: recipe, candidate: candidate, report: report,
                                         expected: expected, audioSources: audioSources,
-                                        framesAppended: framesAppended)
+                                        framesAppended: framesAppended,
+                                        expectedSize: geometry.map { ($0.outW, $0.outH) })
 
         // --- Publish: never replace silently, never leave a half file ---
         if Task.isCancelled { throw PipelineError.cancelled }
@@ -438,7 +502,8 @@ public enum Pipeline {
     private static func verify(part: URL, recipe: Recipe, candidate: PixelFormatCandidate,
                                report: ProbeReport,
                                expected: (primaries: String?, transfer: String?, matrix: String?),
-                               audioSources: [AudioSource], framesAppended: Int) async throws -> Double {
+                               audioSources: [AudioSource], framesAppended: Int,
+                               expectedSize: (width: Int, height: Int)?) async throws -> Double {
         let output = AVURLAsset(url: part)
         guard let track = try await output.loadTracks(withMediaType: .video).first else {
             throw PipelineError.writeFailed("output has no video track")
@@ -457,6 +522,14 @@ public enum Pipeline {
         if recipe.codec == .h264 || recipe.codec == .hevc, facts.bitDepth != candidate.bitDepth {
             throw PipelineError.outputFormatMismatch(
                 "bit depth \(facts.bitDepth.map(String.init) ?? "unknown"), expected \(candidate.bitDepth ?? 0)")
+        }
+
+        if let expectedSize {
+            let d = format.videoDimensions
+            guard Int(d.width) == expectedSize.width, Int(d.height) == expectedSize.height else {
+                throw PipelineError.outputFormatMismatch(
+                    "size \(d.width)x\(d.height), expected \(expectedSize.width)x\(expectedSize.height)")
+            }
         }
 
         // Frame count: what a reader actually delivers.

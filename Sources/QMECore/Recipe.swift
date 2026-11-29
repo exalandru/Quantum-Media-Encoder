@@ -144,13 +144,73 @@ public struct Recipe: Codable, Sendable, Equatable {
     /// refused with `PipelineError.conformUnsupported`, never ignored.
     /// Nil = preserve source timing.
     public var conformFPS: Double?
+    /// Pixels removed from each edge of the STORED source frame (before any
+    /// display rotation). Nil or all zero = no crop.
+    public var crop: Crop?
+    /// Output frame size. Nil = the cropped size (no resize).
+    public var size: OutputSize?
+    /// How the cropped source is placed into `size`. Meaningless without `size`.
+    public var fit: FitMode
 
     public init(container: OutputContainer, codec: OutputCodec, audio: AudioMode = .passthrough,
-                colorTags: ColorTags = ColorTags(), conformFPS: Double? = nil) {
+                colorTags: ColorTags = ColorTags(), conformFPS: Double? = nil,
+                crop: Crop? = nil, size: OutputSize? = nil, fit: FitMode = .fit) {
         self.container = container
         self.codec = codec
         self.audio = audio
         self.colorTags = colorTags
         self.conformFPS = conformFPS
+        self.crop = crop
+        self.size = size
+        self.fit = fit
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case container, codec, audio, colorTags, conformFPS, crop, size, fit
+    }
+
+    /// Older recipes (E1) have no geometry keys: they decode as identity.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        container = try c.decode(OutputContainer.self, forKey: .container)
+        codec = try c.decode(OutputCodec.self, forKey: .codec)
+        audio = try c.decode(AudioMode.self, forKey: .audio)
+        colorTags = try c.decode(ColorTags.self, forKey: .colorTags)
+        conformFPS = try c.decodeIfPresent(Double.self, forKey: .conformFPS)
+        crop = try c.decodeIfPresent(Crop.self, forKey: .crop)
+        size = try c.decodeIfPresent(OutputSize.self, forKey: .size)
+        fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? .fit
+    }
+}
+
+/// Source pixels removed from each edge (all >= 0).
+public struct Crop: Codable, Sendable, Equatable {
+    public var left: Int
+    public var right: Int
+    public var top: Int
+    public var bottom: Int
+
+    public init(left: Int, right: Int, top: Int, bottom: Int) {
+        self.left = left; self.right = right; self.top = top; self.bottom = bottom
+    }
+
+    public var isZero: Bool { left == 0 && right == 0 && top == 0 && bottom == 0 }
+}
+
+public struct OutputSize: Codable, Sendable, Equatable {
+    public var width: Int
+    public var height: Int
+
+    public init(width: Int, height: Int) {
+        self.width = width; self.height = height
+    }
+}
+
+public enum FitMode: String, Codable, Sendable, Equatable, CaseIterable {
+    /// Whole cropped image inside the frame; bars of video-range black.
+    case fit
+    /// Frame completely covered; the cropped image is centre-cropped to the aspect.
+    case fill
+    /// Both axes scaled independently (aspect ratio not kept).
+    case stretch
 }

@@ -7,6 +7,7 @@ import QMECore
 //   qmebench convert <file> --codec prores422hq|proRes4444|proRes4444XQ|h264|hevc \
 //       --container mov|mp4 --out <path> [--audio passthrough|none] [--overwrite]
 //       [--color-primaries X --color-transfer Y --color-matrix Z --color-range video|full]
+//       [--crop l,r,t,b] [--size WxH] [--fit fit|fill|stretch] [--matrix 709|601]
 //   qmebench version
 
 func fail(_ message: String, _ code: Int32 = 1) -> Never {
@@ -101,11 +102,40 @@ case "convert":
     case "none": audio = .none
     default: fail("unknown --audio value: \(flags["audio"] ?? "") (passthrough|none)")
     }
+    var crop: Crop?
+    if let raw = flags["crop"] {
+        let v = raw.split(separator: ",").compactMap { Int($0) }
+        guard v.count == 4 else { fail("--crop expects l,r,t,b (four integers)") }
+        crop = Crop(left: v[0], right: v[1], top: v[2], bottom: v[3])
+    }
+    var size: OutputSize?
+    if let raw = flags["size"] {
+        let v = raw.lowercased().split(separator: "x").compactMap { Int($0) }
+        guard v.count == 2 else { fail("--size expects WxH") }
+        size = OutputSize(width: v[0], height: v[1])
+    }
+    var fit = FitMode.fit
+    if let raw = flags["fit"] {
+        guard let mode = FitMode(rawValue: raw.lowercased()) else { fail("--fit expects fit|fill|stretch") }
+        fit = mode
+    }
+    var colorTags = tags
+    if let raw = flags["matrix"] {
+        guard colorTags.matrix == nil else { fail("use either --matrix or --color-matrix, not both") }
+        switch raw {
+        case "709": colorTags.matrix = "ITU_R_709_2"
+        case "601": colorTags.matrix = "ITU_R_601_4"
+        default: fail("--matrix expects 709|601")
+        }
+    }
     let recipe = Recipe(
         container: container,
         codec: codec,
         audio: audio,
-        colorTags: tags
+        colorTags: colorTags,
+        crop: crop,
+        size: size,
+        fit: fit
     )
     do {
         let result = try await Pipeline.convert(url: sourceURL, recipe: recipe, destination: destination,

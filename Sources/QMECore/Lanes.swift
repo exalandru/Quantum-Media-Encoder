@@ -91,13 +91,18 @@ final class Lane: @unchecked Sendable {
     private let writer: AVAssetWriter
     private let queue: DispatchQueue
     private let onSample: (@Sendable (CMSampleBuffer, Int) throws -> Void)?
+    /// Optional per-sample transform applied just before the append (the E2
+    /// filter chain). Timing must be preserved by the transform.
+    private let mapSample: (@Sendable (CMSampleBuffer) throws -> CMSampleBuffer)?
     private var pending: CMSampleBuffer?
     private var finished = false
     private(set) var count = 0
     private(set) var maxEnd = CMTime.invalid
 
     init(name: String, output: AVAssetReaderOutput, input: AVAssetWriterInput, writer: AVAssetWriter, first: CMSampleBuffer?,
-         onSample: (@Sendable (CMSampleBuffer, Int) throws -> Void)? = nil) {
+         onSample: (@Sendable (CMSampleBuffer, Int) throws -> Void)? = nil,
+         mapSample: (@Sendable (CMSampleBuffer) throws -> CMSampleBuffer)? = nil) {
+        self.mapSample = mapSample
         self.output = output
         self.input = input
         self.writer = writer
@@ -123,14 +128,16 @@ final class Lane: @unchecked Sendable {
                 guard let sample = next else { finish(group); return }
                 // Marker-only buffers carry no media — not samples.
                 if CMSampleBufferGetNumSamples(sample) == 0 { continue }
+                let outgoing: CMSampleBuffer
                 do {
                     try onSample?(sample, count)
+                    outgoing = try mapSample?(sample) ?? sample
                 } catch {
                     job.fail(error)
                     finish(group)
                     return
                 }
-                guard input.append(sample) else {
+                guard input.append(outgoing) else {
                     job.fail(PipelineError.writeFailed("append refused by writer: " + (writerError ?? "unknown")))
                     finish(group)
                     return
