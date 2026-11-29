@@ -17,11 +17,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "QMECore"),
-        // Pure GUI logic (folder scan, import selection): no SwiftUI, no QMECore.
-        .target(name: "QMEAppModel"),
+        // Pure GUI logic (folder scan, import selection, job/preset stores, geometry rules): no SwiftUI.
+        .target(name: "QMEAppModel", dependencies: ["QMECore"]),
         .executableTarget(name: "QMEBench", dependencies: ["QMECore"]),
         .executableTarget(name: "QMEApp", dependencies: ["QMECore", "QMEAppModel"]),
         .testTarget(name: "QMECoreTests", dependencies: ["QMECore"]),
-        .testTarget(name: "QMEAppTests", dependencies: ["QMEAppModel"]),
+        .testTarget(name: "QMEAppTests", dependencies: ["QMEAppModel", "QMECore"]),
     ]
 )

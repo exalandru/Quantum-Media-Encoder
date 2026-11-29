@@ -1,19 +1,20 @@
 import SwiftUI
 import QMECore
-
-enum JobState: Equatable {
-    case queued, probing, waiting, running, done, failed, refused
-    var isFinished: Bool { self == .done || self == .failed || self == .refused }
-}
+import QMEAppModel
 
 @MainActor
 @Observable
 final class Job: Identifiable {
-    let id = UUID()
+    let id: UUID
     let url: URL
     var state: JobState = .queued
     var report: ProbeReport?
     var presetID: String
+    /// Name of the preset when it was applied; shown as "<name> (deleted)" once the preset is gone.
+    var presetName: String
+    var presetDeleted = false
+    /// Settings of the preset at the time it was applied: "modified" is measured against this.
+    var presetBaseline: JobSettings
     var settings: JobSettings
     /// nil = next to the source.
     var destinationFolder: URL?
@@ -28,14 +29,58 @@ final class Job: Identifiable {
     var startedAt: Date?
 
     init(url: URL, preset: Preset, destinationFolder: URL? = nil) {
+        self.id = UUID()
         self.url = url
         self.presetID = preset.id
+        self.presetName = preset.name
+        self.presetBaseline = preset.settings
         self.settings = preset.settings
         self.destinationFolder = destinationFolder
     }
 
-    var preset: Preset { Preset.find(presetID) }
-    var isModified: Bool { settings != preset.settings }
+    /// Restores a job from the persisted queue (probe report and thumbnail come back through the scheduler).
+    init(restored r: RestoredJob, library: PresetLibrary) {
+        let s = r.job
+        self.id = s.id
+        self.url = URL(fileURLWithPath: s.sourcePath)
+        self.state = s.state
+        self.reason = s.reason
+        self.presetID = s.presetID
+        let resolved = library.resolve(id: s.presetID, storedName: s.presetName)
+        self.presetName = resolved.name
+        self.presetDeleted = resolved.deleted
+        self.presetBaseline = s.presetBaseline
+        self.settings = s.settings
+        self.destinationFolder = s.destinationPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        self.framesVerified = s.framesVerified
+        self.outputURL = s.outputPath.map { URL(fileURLWithPath: $0) }
+        self.outputBytes = s.outputBytes
+        self.realtime = s.realtime
+        if s.state == .done { progress = 1 }
+    }
+
+    var stored: StoredJob {
+        StoredJob(id: id, sourcePath: url.path, presetID: presetID, presetName: presetName, presetBaseline: presetBaseline,
+                  settings: settings, destinationPath: destinationFolder?.path, state: state, reason: reason,
+                  framesVerified: framesVerified, outputPath: outputURL?.path, outputBytes: outputBytes, realtime: realtime)
+    }
+
+    var presetLabel: String { presetDeleted ? presetName + " (deleted)" : presetName }
+    var isModified: Bool { settings != presetBaseline }
+
+    /// The engine recipe, with the probed source size filling empty width/height.
+    var recipe: Recipe { settings.recipe(sourceWidth: report?.width, sourceHeight: report?.height) }
+
+    /// "source size", "1920×1080 fit", "1900×1060 crop".
+    var outputSizeLabel: String {
+        GeometryRules.label(settings.geometry, sourceWidth: report?.width, sourceHeight: report?.height)
+    }
+
+    /// Why the engine would refuse this geometry (nil when fine or the source is not probed yet).
+    var geometryProblem: String? {
+        guard let r = report else { return nil }
+        return GeometryRules.validate(settings.geometry, sourceWidth: r.width, sourceHeight: r.height, chroma: settings.codec.chroma)
+    }
     var isEditable: Bool { state == .waiting || state == .probing || state == .queued }
     var name: String { url.lastPathComponent }
     var durationSeconds: Double? { report?.duration }

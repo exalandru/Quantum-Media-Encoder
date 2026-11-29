@@ -3,6 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 import CoreVideo
 import QMECore
+import QMEAppModel
 
 enum QueueFilter: String, CaseIterable, Identifiable {
     case all = "All", active = "Active", done = "Done", failed = "Failed"
@@ -22,14 +23,72 @@ final class AppModel: ProbeSink {
     var inspectorOpen = true
     var newFilesPresetID = Preset.default.id
     var importSheet: ImportSheetModel?
+    var presetManagerOpen = false
+    private(set) var presets = PresetLibrary()
+    /// Where queue.json / presets.json live (`--store-dir <path>` overrides, a debug aid).
+    @ObservationIgnored let storeDirectory: URL
+    @ObservationIgnored private let queueStore: JSONFileStore<QueueSnapshot>
+    @ObservationIgnored private let presetStore: JSONFileStore<PresetLibrary>
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var writeGate = WriteGate()
     private var anchor: UUID?
     private var runningTask: Task<Void, Never>?
     @ObservationIgnored private lazy var probeScheduler = ProbeScheduler(sink: self)
 
     init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        storeDirectory = StoreLocation.resolve(arguments: CommandLine.arguments, bundleID: Bundle.main.bundleIdentifier,
+                                               applicationSupport: support)
+        queueStore = JSONFileStore(url: storeDirectory.appendingPathComponent("queue.json"))
+        presetStore = JSONFileStore(url: storeDirectory.appendingPathComponent("presets.json"))
         // Capture/QA aid: `--start-queue` starts the queue as soon as files arrive.
         if CommandLine.arguments.contains("--start-queue") { queueRunning = true }
+        presets = presetStore.load() ?? PresetLibrary()
+        restoreQueue()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.saveNow() }
+        }
     }
+
+    // MARK: Persistence
+
+    /// Restores the persisted queue. Running state is not restored: the user starts the queue.
+    private func restoreQueue() {
+        guard let snapshot = queueStore.load() else { return }
+        let restored = QueueRestore.restore(snapshot, sourceExists: { FileManager.default.fileExists(atPath: $0) })
+        var probes: [ProbeScheduler.Item] = []
+        for r in restored {
+            // The engine leaves no `.part` after an interrupted run, but a killed process can; remove exactly that file.
+            if let out = r.interruptedOutput { StaleOutput.removePart(forOutput: out) }
+            let job = Job(restored: r, library: presets)
+            jobs.append(job)
+            if r.needsProbe { probes.append(.init(id: job.id, url: job.url)) }
+        }
+        selection = jobs.first.map { [$0.id] } ?? []
+        anchor = jobs.first?.id
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let scheduler = probeScheduler
+        if !probes.isEmpty { Task { await scheduler.enqueue(probes, thumbnailScale: scale) } }
+    }
+
+    /// Debounced (at most one write per second); every state change that matters calls this.
+    func scheduleSave() {
+        guard saveTask == nil else { return }
+        let wait = max(writeGate.delay(now: Date()), 0.2)
+        saveTask = Task {
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            saveNow()
+        }
+    }
+
+    func saveNow() {
+        saveTask?.cancel()
+        saveTask = nil
+        try? queueStore.save(QueueSnapshot(jobs: jobs.map(\.stored)))
+        writeGate.didWrite(at: Date())
+    }
+
+    private func savePresets() { try? presetStore.save(presets) }
 
     // MARK: Derived
 
@@ -51,7 +110,7 @@ final class AppModel: ProbeSink {
     var hasWaiting: Bool { jobs.contains { $0.state == .waiting } }
     var hasFinished: Bool { jobs.contains { $0.state.isFinished } }
 
-    var newFilesPreset: Preset { Preset.find(newFilesPresetID) }
+    var newFilesPreset: Preset { presets.preset(newFilesPresetID) }
 
     // MARK: Adding files
 
@@ -101,7 +160,7 @@ final class AppModel: ProbeSink {
     func confirmImportSheet() {
         guard let sheet = importSheet else { return }
         let urls = sheet.selection.checkedFiles.map(\.url)
-        let preset = Preset.find(sheet.presetID)
+        let preset = presets.preset(sheet.presetID)
         cancelImportSheet()
         enqueue(urls, preset: preset)
     }
@@ -134,6 +193,7 @@ final class AppModel: ProbeSink {
         let items = newJobs.map { ProbeScheduler.Item(id: $0.id, url: $0.url) }
         let scheduler = probeScheduler
         Task { await scheduler.enqueue(items, thumbnailScale: scale) }
+        scheduleSave()
     }
 
     // MARK: Probe results (called by the scheduler on the main actor)
@@ -146,15 +206,22 @@ final class AppModel: ProbeSink {
         if let job = job(id) {
             switch result {
             case .success(let report):
+                // A restored finished job only gets its report back; an unprobed one gets its real state now.
+                let awaiting = job.state == .queued || job.state == .probing || (job.state == .waiting && job.report == nil)
                 job.report = report
-                if report.supported { job.state = .waiting } else {
-                    job.state = .refused
-                    job.reason = Plain.refusal(report)
+                if awaiting {
+                    if report.supported { job.state = .waiting } else {
+                        job.state = .refused
+                        job.reason = Plain.refusal(report)
+                    }
                 }
             case .failure(let error):
-                job.state = .refused
-                job.reason = Plain.probeFailure(error)
+                if job.state == .queued || job.state == .probing || job.state == .waiting {
+                    job.state = .refused
+                    job.reason = Plain.probeFailure(error)
+                }
             }
+            scheduleSave()
         }
         pump()
     }
@@ -190,9 +257,10 @@ final class AppModel: ProbeSink {
     /// Starts the next waiting job when the queue is started and nothing is running (one job at a time, in order).
     func pump() {
         guard queueRunning, running == nil else { return }
-        if let next = jobs.first(where: { $0.state == .waiting }) {
+        // A restored job waits for its probe report (the source size is needed for the recipe).
+        if let next = jobs.first(where: { $0.state == .waiting && $0.report != nil }) {
             start(next)
-        } else if !jobs.contains(where: { $0.state == .probing || $0.state == .queued }) {
+        } else if !jobs.contains(where: { $0.state == .probing || $0.state == .queued || ($0.state == .waiting && $0.report == nil) }) {
             queueRunning = false
         }
     }
@@ -200,11 +268,13 @@ final class AppModel: ProbeSink {
     private func start(_ job: Job) {
         job.state = .running
         job.progress = 0
+        job.reason = nil
         job.startedAt = Date()
         let url = job.url
-        let recipe = job.settings.recipe
+        let recipe = job.recipe
         let destination = job.plannedOutput
         job.outputURL = destination
+        scheduleSave()
         let duration = job.report?.duration ?? 0
         runningTask = Task {
             do {
@@ -215,13 +285,39 @@ final class AppModel: ProbeSink {
                 }
                 finish(job, result: result, duration: duration)
             } catch {
-                job.state = .failed
-                job.reason = Plain.convertFailure(error)
+                if isTerminating {
+                    // Quit mid-encode: the engine removed its .part; the job runs again next launch.
+                    job.state = .waiting
+                    job.progress = 0
+                    job.realtime = nil
+                    job.secondsLeft = nil
+                } else {
+                    job.state = .failed
+                    job.reason = Plain.convertFailure(error)
+                }
                 job.outputURL = nil
             }
+            scheduleSave()
             runningTask = nil
             pump()
         }
+    }
+
+    /// True while a job is encoding.
+    var isEncoding: Bool { runningTask != nil }
+    @ObservationIgnored private(set) var isTerminating = false
+
+    /// Quit while encoding: stop starting jobs, cancel the running one and wait for the engine to
+    /// finish its cleanup (no final file, no `.part`), then persist the queue. The job is restored
+    /// as waiting on the next launch.
+    func prepareToTerminate() async {
+        isTerminating = true
+        queueRunning = false
+        if let task = runningTask {
+            task.cancel()
+            await task.value
+        }
+        saveNow()
     }
 
     func updateProgress(_ job: Job, _ fraction: Double) {
@@ -245,6 +341,7 @@ final class AppModel: ProbeSink {
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: result.outputURL.path)[.size]) as? NSNumber
         job.outputBytes = size?.int64Value
+        scheduleSave()
     }
 
     func cancel(_ job: Job) {
@@ -262,18 +359,24 @@ final class AppModel: ProbeSink {
         }
         jobs.removeAll { $0.id == job.id }
         selection.remove(job.id)
+        scheduleSave()
     }
 
     func clearFinished() {
         let ids = Set(jobs.filter { $0.state.isFinished }.map(\.id))
         jobs.removeAll { ids.contains($0.id) }
         selection.subtract(ids)
+        scheduleSave()
     }
 
     /// Retry / Encode again: re-queue a copy (a failed original is replaced; a done original stays).
     func requeue(_ job: Job) {
         guard job.report != nil, job.state == .done || job.state == .failed else { return }
-        let copy = Job(url: job.url, preset: job.preset, destinationFolder: job.destinationFolder)
+        let copy = Job(url: job.url, preset: presets.preset(job.presetID), destinationFolder: job.destinationFolder)
+        copy.presetID = job.presetID
+        copy.presetName = job.presetName
+        copy.presetDeleted = job.presetDeleted
+        copy.presetBaseline = job.presetBaseline
         copy.settings = job.settings
         copy.report = job.report
         copy.thumbnail = job.thumbnail
@@ -284,6 +387,7 @@ final class AppModel: ProbeSink {
         } else {
             jobs.append(copy)
         }
+        scheduleSave()
     }
 
     func quickLook(_ job: Job) {
@@ -296,27 +400,40 @@ final class AppModel: ProbeSink {
 
     // MARK: Inspector edits (apply to every selected editable job)
 
-    func applyPreset(_ preset: Preset) {
-        for j in editableSelection { j.presetID = preset.id; j.settings = preset.settings }
+    private func edit(_ change: (Job) -> Void) {
+        for j in editableSelection { change(j) }
+        scheduleSave()
     }
+
+    func applyPreset(_ preset: Preset) { edit { assign(preset, to: $0) } }
+
+    private func assign(_ preset: Preset, to j: Job) {
+        j.presetID = preset.id
+        j.presetName = preset.name
+        j.presetDeleted = false
+        j.presetBaseline = preset.settings
+        j.settings = preset.settings
+    }
+
     func setCodec(_ codec: OutputCodec) {
-        for j in editableSelection {
+        edit { j in
             j.settings.codec = codec
             if !codec.isAllowed(in: j.settings.container) { j.settings.container = .mov }
         }
     }
     func setContainer(_ c: OutputContainer) {
-        for j in editableSelection where j.settings.codec.isAllowed(in: c) { j.settings.container = c }
+        edit { j in if j.settings.codec.isAllowed(in: c) { j.settings.container = c } }
     }
-    func setAudio(_ a: AudioMode) { for j in editableSelection { j.settings.audio = a } }
+    func setAudio(_ a: AudioMode) { edit { $0.settings.audio = a } }
     func setColor(primaries: String??, transfer: String??, matrix: String??) {
-        for j in editableSelection {
+        edit { j in
             if let p = primaries { j.settings.colorTags.primaries = p }
             if let t = transfer { j.settings.colorTags.transfer = t }
             if let m = matrix { j.settings.colorTags.matrix = m }
         }
     }
-    func setDestination(_ url: URL?) { for j in editableSelection { j.destinationFolder = url } }
+    func setGeometry(_ change: @escaping (inout GeometrySettings) -> Void) { edit { change(&$0.settings.geometry) } }
+    func setDestination(_ url: URL?) { edit { $0.destinationFolder = url } }
 
     func chooseDestinationFolder() {
         let panel = NSOpenPanel()
@@ -326,5 +443,70 @@ final class AppModel: ProbeSink {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         setDestination(url)
+    }
+
+    // MARK: User presets
+
+    /// "Save as Preset…": asks for a name (prefilled), stores the job's current settings, and points the selected
+    /// editable jobs at the new preset.
+    func promptSavePreset(from job: Job) {
+        guard let name = Self.askName(title: "Save as Preset", message: "Name for the new preset.",
+                                      initial: job.presetName + " (modified)", button: "Save") else { return }
+        guard let p = presets.add(name: name, settings: job.settings) else { return }
+        savePresets()
+        for j in editableSelection where j.settings == job.settings { assign(p, to: j) }
+        if job.isEditable { assign(p, to: job) }
+        scheduleSave()
+    }
+
+    func duplicatePreset(_ id: String) {
+        guard presets.duplicate(id) != nil else { return }
+        savePresets()
+    }
+
+    func promptRenamePreset(_ preset: Preset) {
+        guard !preset.isBuiltIn,
+              let name = Self.askName(title: "Rename Preset", message: "New name for “\(preset.name)”.",
+                                      initial: preset.name, button: "Rename"),
+              presets.rename(preset.id, to: name) else { return }
+        let newName = presets.find(preset.id)?.name ?? name
+        for j in jobs where j.presetID == preset.id { j.presetName = newName }
+        savePresets()
+        scheduleSave()
+    }
+
+    func jobCount(using presetID: String) -> Int { jobs.filter { $0.presetID == presetID }.count }
+
+    /// Jobs that used the preset keep their settings and show "<name> (deleted)"; nothing is switched.
+    func promptDeletePreset(_ preset: Preset) {
+        guard !preset.isBuiltIn else { return }
+        let used = jobCount(using: preset.id)
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(preset.name)”?"
+        alert.informativeText = used == 0 ? "This cannot be undone."
+            : "\(used) job\(used == 1 ? "" : "s") use\(used == 1 ? "s" : "") it. They keep their settings and show the preset as “(deleted)”."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        presets.delete(preset.id)
+        for j in jobs where j.presetID == preset.id { j.presetDeleted = true }
+        savePresets()
+        scheduleSave()
+    }
+
+    private static func askName(title: String, message: String, initial: String, button: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        let field = NSTextField(string: initial)
+        field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
     }
 }

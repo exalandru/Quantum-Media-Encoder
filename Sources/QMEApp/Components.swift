@@ -213,12 +213,16 @@ struct QMEPicker<ID: Hashable>: View {
     let options: [(id: ID, label: String)]
     let selected: ID?
     var currentLabel: String? = nil
+    /// Options shown but not selectable; `disabledHelp` is the tooltip explaining why.
+    var disabledIDs: Set<ID> = []
+    var disabledHelp: String? = nil
     let onSelect: (ID) -> Void
 
     var body: some View {
         Menu {
             ForEach(options.indices, id: \.self) { i in
                 Button(options[i].label) { onSelect(options[i].id) }
+                    .disabled(disabledIDs.contains(options[i].id))
             }
         } label: {
             HStack {
@@ -236,6 +240,23 @@ struct QMEPicker<ID: Hashable>: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .help(disabledIDs.isEmpty ? "" : (disabledHelp ?? ""))
+    }
+}
+
+/// Number field (mono, centred) for sizes and crop. Empty text = no value.
+struct NumField: View {
+    let placeholder: String
+    @Binding var text: String
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(Theme.monoSM).foregroundStyle(Theme.text)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 8)
+            .frame(height: Theme.hL)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.sunken))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.line, lineWidth: 1))
     }
 }
 

@@ -5,6 +5,7 @@ import Quartz
 import UniformTypeIdentifiers
 import CoreVideo
 import QMECore
+import QMEAppModel
 
 // MARK: - Formatting
 

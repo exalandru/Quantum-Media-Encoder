@@ -48,6 +48,7 @@ private enum Col {
 
 struct ImportSheetView: View {
     @Bindable var sheet: ImportSheetModel
+    let presets: [Preset]
     let onCancel: () -> Void
     let onImport: () -> Void
 
@@ -189,7 +190,7 @@ struct ImportSheetView: View {
         HStack(spacing: Theme.s2) {
             Text(sheet.ignoredLine).font(Theme.fontXS()).foregroundStyle(Theme.faint)
                 .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-            QMEPicker(options: Preset.builtIn.map { (id: $0.id, label: $0.name) }, selected: sheet.presetID) { sheet.presetID = $0 }
+            QMEPicker(options: presets.map { (id: $0.id, label: $0.name) }, selected: sheet.presetID) { sheet.presetID = $0 }
                 .frame(width: 230)
             Button("Cancel", action: onCancel)
                 .buttonStyle(QMEButtonStyle())

@@ -8,6 +8,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) { register() }
     func applicationDidFinishLaunching(_ notification: Notification) { register() }
 
+    /// Quitting mid-encode must not leave a `.part` behind: cancel the running job, let the engine clean
+    /// up, then terminate.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let model = AppModel.shared
+        guard model.isEncoding else { return .terminateNow }
+        Task { @MainActor in
+            await model.prepareToTerminate()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     private func register() {
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleOpen(_:withReply:)),
                                                      forEventClass: AEEventClass(kCoreEventClass),

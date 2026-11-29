@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreVideo
 import QMECore
+import QMEAppModel
 
 struct InspectorSections: View {
     let model: AppModel
@@ -17,9 +18,9 @@ struct InspectorSections: View {
 
     var body: some View {
         VStack(spacing: Theme.s3) {
-            SectionBox(title: "Video", summary: "\(s.codec.label) · \(s.container.label) · \(s.codec.pixelFormatFact)", open: binding("video")) { video }
-            SectionBox(title: "Size & crop", summary: "source size", open: binding("size")) { size }
-            SectionBox(title: "Colour", summary: colourSummary, open: binding("colour")) { colour }
+            SectionBox(title: "Video", summary: "\(s.codec.label) · \(s.container.label) · \(s.codec.streamFact)", open: binding("video")) { video }
+            SectionBox(title: "Size & crop", summary: job.outputSizeLabel, open: binding("size")) { size }
+            SectionBox(title: "Colour", summary: colourSummary, warn: !job.assumedColorFields.isEmpty, open: binding("colour")) { colour }
             SectionBox(title: "Audio", summary: s.audio == .passthrough ? "copy" : "none", open: binding("audio")) { audio }
         }
     }
@@ -47,13 +48,53 @@ struct InspectorSections: View {
         }
     }
 
+    // MARK: Size & crop
+
+    private var g: GeometrySettings { s.geometry }
+
+    private func numBinding(_ get: @escaping (GeometrySettings) -> Int?, _ set: @escaping (inout GeometrySettings, Int?) -> Void,
+                            emptyIsZero: Bool = false) -> Binding<String> {
+        Binding(get: { get(g).map(String.init) ?? "" },
+                set: { text in
+                    let t = text.trimmingCharacters(in: .whitespaces)
+                    if t.isEmpty { model.setGeometry { set(&$0, emptyIsZero ? 0 : nil) } }
+                    else if let n = Int(t) { model.setGeometry { set(&$0, n) } }
+                })
+    }
+
     private var size: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: Theme.s2) {
-                FieldLabel(title: "Width") { DisabledField(text: job.report.map { "\($0.width)" } ?? "—") }
-                FieldLabel(title: "Height") { DisabledField(text: job.report.map { "\($0.height)" } ?? "—") }
+        let srcW = job.report.map { "\($0.width)" } ?? "source"
+        let srcH = job.report.map { "\($0.height)" } ?? "source"
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: Theme.s2) {
+                    FieldLabel(title: "Width") { NumField(placeholder: srcW, text: numBinding({ $0.width }, { $0.width = $1 })) }
+                    FieldLabel(title: "Height") { NumField(placeholder: srcH, text: numBinding({ $0.height }, { $0.height = $1 })) }
+                }
+                FieldLabel(title: "Fit") {
+                    QMESegmented(items: FitMode.allCases.map { SegItem(id: $0, label: $0.rawValue.capitalized) },
+                                 selected: g.fit, full: true) { f in model.setGeometry { $0.fit = f } }
+                }
+                FieldLabel(title: "Crop (left · right · top · bottom)") {
+                    HStack(spacing: Theme.s1) {
+                        NumField(placeholder: "0", text: numBinding({ $0.cropLeft }, { $0.cropLeft = $1 ?? 0 }, emptyIsZero: true))
+                        NumField(placeholder: "0", text: numBinding({ $0.cropRight }, { $0.cropRight = $1 ?? 0 }, emptyIsZero: true))
+                        NumField(placeholder: "0", text: numBinding({ $0.cropTop }, { $0.cropTop = $1 ?? 0 }, emptyIsZero: true))
+                        NumField(placeholder: "0", text: numBinding({ $0.cropBottom }, { $0.cropBottom = $1 ?? 0 }, emptyIsZero: true))
+                    }
+                }
             }
-            Hint("Scaling and crop arrive with the Metal filter phase (E2). Output keeps the source size.")
+            .disabled(locked).opacity(locked ? 0.5 : 1)
+            if let problem = job.geometryProblem {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle").font(Theme.icon(Theme.iconS, .semibold))
+                    Text(problem).font(Theme.fontXS()).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(Theme.down)
+                Hint("You can still start this job; the engine will refuse it and the reason will show on the card.")
+            } else {
+                Hint("Empty width or height keeps the cropped source size. Crop is in source pixels (stored frame) and applies before scaling.")
+            }
         }
     }
 
@@ -72,18 +113,25 @@ struct InspectorSections: View {
         return "source"
     }
 
+    private static let convertHelp = "Converting colour primaries/transfer is not supported in this version"
+
     private var colour: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // A field the source declares can only stay "From source"; a missing one may be declared.
+        let priLocked = job.report?.primaries != nil
+        let trcLocked = job.report?.transfer != nil
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: Theme.s2) {
                 FieldLabel(title: "Primaries") {
                     QMEPicker(options: [("source", "From source"), ("rec709", "Rec.709"), ("p3", "Display P3")],
-                              selected: option(s.colorTags.primaries, rec709: Self.rec709P, p3: Self.p3P)) { id in
+                              selected: option(s.colorTags.primaries, rec709: Self.rec709P, p3: Self.p3P),
+                              disabledIDs: priLocked ? ["rec709", "p3"] : [], disabledHelp: Self.convertHelp) { id in
                         model.setColor(primaries: .some(id == "rec709" ? Self.rec709P : id == "p3" ? Self.p3P : nil), transfer: nil, matrix: nil)
                     }
                 }
                 FieldLabel(title: "Transfer") {
                     QMEPicker(options: [("source", "From source"), ("rec709", "Rec.709")],
-                              selected: option(s.colorTags.transfer, rec709: Self.rec709T)) { id in
+                              selected: option(s.colorTags.transfer, rec709: Self.rec709T),
+                              disabledIDs: trcLocked ? ["rec709"] : [], disabledHelp: Self.convertHelp) { id in
                         model.setColor(primaries: nil, transfer: .some(id == "rec709" ? Self.rec709T : nil), matrix: nil)
                     }
                 }
@@ -94,14 +142,18 @@ struct InspectorSections: View {
                     model.setColor(primaries: nil, transfer: nil, matrix: .some(id == "rec709" ? Self.rec709M : nil))
                 }
             }
-            .disabled(locked).opacity(locked ? 0.5 : 1)
             Hint("Tags are written as declared and verified on the finished file. HDR sources are refused in this version.")
         }
-        .disabled(locked)
+        .disabled(locked).opacity(locked ? 0.5 : 1)
     }
 
     private var colourSummary: String {
         let t = s.colorTags
+        if !job.assumedColorFields.isEmpty {
+            // The engine will ASSUME these fields: never say "from source" for them.
+            let range = job.report?.range == "full" ? "pc" : "tv"
+            return "assumed bt709 · \(range)"
+        }
         if !t.hasAny { return "from source" + (job.effectiveColorSummary.map { " · \($0)" } ?? "") }
         let tags = [t.primaries.map(Fmt.shortPrimaries), t.transfer == nil ? nil : "transfer", t.matrix == nil ? nil : "matrix"]
         return "declared · " + tags.compactMap { $0 }.joined(separator: " + ")
@@ -130,6 +182,8 @@ struct Hint: View {
 struct SectionBox<Content: View>: View {
     let title: String
     let summary: String
+    /// Summary in the warn style (an assumption the user should see).
+    var warn = false
     @Binding var open: Bool
     @ViewBuilder var content: Content
 
@@ -141,7 +195,11 @@ struct SectionBox<Content: View>: View {
                         .rotationEffect(.degrees(open ? 90 : 0))
                     Text(title).font(Theme.fontSM(.semibold)).foregroundStyle(Theme.text)
                     Spacer(minLength: Theme.s2)
-                    Text(summary).font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.tail)
+                    if warn {
+                        Tag(text: summary, style: .warn, mono: true)
+                    } else {
+                        Text(summary).font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.tail)
+                    }
                 }
                 .padding(.horizontal, Theme.s3)
                 .frame(height: Theme.sectionH)

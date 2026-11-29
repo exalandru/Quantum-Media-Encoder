@@ -1,5 +1,6 @@
 import SwiftUI
 import QMECore
+import QMEAppModel
 
 struct JobCard: View {
     let model: AppModel
@@ -90,7 +91,7 @@ struct JobCard: View {
             else { SpecPill(text: "reading…") }
             if job.state != .refused {
                 Image(systemName: "arrow.right").font(Theme.icon(Theme.iconS)).foregroundStyle(Theme.faint)
-                SpecPill(bold: job.preset.name, rest: outputRest)
+                SpecPill(bold: job.presetLabel, rest: outputRest)
             }
         }
     }
@@ -103,7 +104,7 @@ struct JobCard: View {
     }
 
     private var outputRest: String {
-        job.isModified ? "source size · custom" : "source size"
+        job.isModified ? job.outputSizeLabel + " · custom" : job.outputSizeLabel
     }
 
     private var progressRow: some View {

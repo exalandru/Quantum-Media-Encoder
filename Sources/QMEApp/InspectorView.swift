@@ -1,5 +1,6 @@
 import SwiftUI
 import QMECore
+import QMEAppModel
 
 struct InspectorView: View {
     @Bindable var model: AppModel
@@ -68,8 +69,8 @@ struct InspectorView: View {
     private var footer: some View {
         HStack(spacing: Theme.s2) {
             Text(scope).font(Theme.fontXS()).foregroundStyle(Theme.faint).frame(maxWidth: .infinity, alignment: .leading)
-            Button("Save as Preset…") {}
-                .buttonStyle(QMEButtonStyle()).disabled(true).help("Coming soon")
+            Button("Save as Preset…") { if let focus { model.promptSavePreset(from: focus) } }
+                .buttonStyle(QMEButtonStyle()).disabled(focus == nil).help("Keep these settings as your own preset")
         }
         .padding(Theme.s3)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
@@ -88,9 +89,9 @@ struct InspectorView: View {
     private func quick(_ job: Job) -> some View {
         VStack(alignment: .leading, spacing: Theme.s3) {
             FieldLabel(title: "Preset") {
-                QMEPicker(options: Preset.builtIn.map { ($0.id, $0.name) }, selected: job.presetID,
-                          currentLabel: job.preset.name + (job.isModified ? " (modified)" : "")) { id in
-                    model.applyPreset(Preset.find(id))
+                QMEPicker(options: model.presets.all.map { ($0.id, $0.name) }, selected: job.presetID,
+                          currentLabel: job.presetLabel + (job.isModified ? " (modified)" : "")) { id in
+                    model.applyPreset(model.presets.preset(id))
                 }
                 .disabled(locked).opacity(locked ? 0.5 : 1)
             }
@@ -120,8 +121,8 @@ struct InspectorView: View {
             }
             FlowLayout(spacing: 6) {
                 Tag(text: job.settings.codec.label, mono: true)
-                Tag(text: job.settings.codec.pixelFormatFact, mono: true)
-                Tag(text: "source size", mono: true)
+                Tag(text: job.settings.codec.streamFact, mono: true)
+                Tag(text: job.outputSizeLabel, mono: true)
                 if let r = job.report, let fps = r.fps { Tag(text: "\(Fmt.fps(fps))p", mono: true) }
                 Tag(text: job.effectiveColorSummary ?? "colour: undeclared", mono: true)
                 if !job.assumedColorFields.isEmpty { JobCard.assumedTag }

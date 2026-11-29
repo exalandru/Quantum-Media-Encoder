@@ -1,4 +1,5 @@
 import SwiftUI
+import QMEAppModel
 
 struct EmptyStateView: View {
     @Bindable var model: AppModel

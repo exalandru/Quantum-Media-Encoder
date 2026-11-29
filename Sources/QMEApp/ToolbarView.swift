@@ -29,7 +29,7 @@ struct ToolbarView: View {
                 .help(model.queueRunning ? "Start no new job after the running one" : "Run waiting jobs one at a time, in order")
             }
             IconButton(symbol: "folder.badge.plus", help: "Watch folders — Coming soon", enabled: false) {}
-            IconButton(symbol: "gearshape", help: "Settings — Coming soon", enabled: false) {}
+            IconButton(symbol: "gearshape", help: "Preset manager") { model.presetManagerOpen = true }
             if !model.jobs.isEmpty {
                 IconButton(symbol: "sidebar.right", on: model.inspectorOpen, help: "Inspector") { model.inspectorOpen.toggle() }
             }

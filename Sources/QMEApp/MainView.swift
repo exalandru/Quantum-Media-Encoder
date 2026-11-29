@@ -1,4 +1,5 @@
 import SwiftUI
+import QMEAppModel
 
 struct MainView: View {
     @Bindable var model: AppModel
@@ -21,9 +22,10 @@ struct MainView: View {
         }
         .background(Theme.bg)
         // Mockup: the window behind the sheet stays legible, lightly blurred (CSS blur 3px).
-        .blur(radius: model.importSheet == nil ? 0 : Theme.sheetBackdropBlur)
+        .blur(radius: model.importSheet == nil && !model.presetManagerOpen ? 0 : Theme.sheetBackdropBlur)
         .ignoresSafeArea()
         .overlay { importOverlay }
+        .overlay { presetManagerOverlay }
     }
 
     /// The sheet hangs under the toolbar; the window behind it is dimmed and blurred and cannot be clicked.
@@ -31,7 +33,21 @@ struct MainView: View {
         if let sheet = model.importSheet {
             ZStack(alignment: .top) {
                 Rectangle().fill(Theme.sheetBackdrop).contentShape(Rectangle()).onTapGesture {}
-                ImportSheetView(sheet: sheet, onCancel: { model.cancelImportSheet() }, onImport: { model.confirmImportSheet() })
+                ImportSheetView(sheet: sheet, presets: model.presets.all, onCancel: { model.cancelImportSheet() }, onImport: { model.confirmImportSheet() })
+                    .padding(.top, Theme.toolbarH)
+            }
+            .ignoresSafeArea()
+            .transition(.opacity)
+        }
+    }
+}
+
+extension MainView {
+    @ViewBuilder var presetManagerOverlay: some View {
+        if model.presetManagerOpen {
+            ZStack(alignment: .top) {
+                Rectangle().fill(Theme.sheetBackdrop).contentShape(Rectangle()).onTapGesture {}
+                PresetManagerView(model: model)
                     .padding(.top, Theme.toolbarH)
             }
             .ignoresSafeArea()

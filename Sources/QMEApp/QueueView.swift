@@ -1,4 +1,5 @@
 import SwiftUI
+import QMEAppModel
 
 struct QueueView: View {
     @Bindable var model: AppModel
