@@ -6,6 +6,7 @@
   <key>CFBundleDisplayName</key><string>Quantum Media Encoder</string>
   <key>CFBundleIdentifier</key><string>com.exalandru.qme</string>
   <key>CFBundleExecutable</key><string>QME</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleVersion</key><string>1</string>
