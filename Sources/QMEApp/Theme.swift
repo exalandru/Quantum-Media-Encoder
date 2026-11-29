@@ -6,7 +6,7 @@ extension Color {
     }
 }
 
-/// Tokens copied from the :root block of .hermes/mockups/qme-main.html.
+/// Tokens copied from the :root block of .hermes/mockups/qme-main-v2.html.
 enum Theme {
     static let bg = Color(hex: 0x0d1117)
     static let panel = Color(hex: 0x151b24)
@@ -27,107 +27,54 @@ enum Theme {
     static let warnTint = Color(hex: 0xfacc15, opacity: 0.15)
     static let downTint = Color(hex: 0xf87171, opacity: 0.15)
     static let accentTint = Color(hex: 0x5eb8ff, opacity: 0.16)
+    static let overlayDark = Color(hex: 0x0d1117, opacity: 0.72)
+    static let shade = Color(hex: 0x0d1117, opacity: 0.45)
+    static let onAccent = Color(hex: 0x06121f)
     static let window = Color(hex: 0x05070a)
     static let windowBorder = Color(hex: 0x2a3342)
+    static let presetViolet = Color(hex: 0xa78bfa)
 
+    // Spacing and radii.
     static let s1: CGFloat = 6, s2: CGFloat = 10, s3: CGFloat = 16, s4: CGFloat = 24, s5: CGFloat = 36
     static let radius: CGFloat = 8, radiusLg: CGFloat = 12, radiusXl: CGFloat = 18
-    static let controlH: CGFloat = 32
+    static let radiusOverlay: CGFloat = 7, radiusDrop: CGFloat = 24, radiusSeg: CGFloat = 6
+
+    // v2 size system: two control heights only.
+    static let hL: CGFloat = 32        // buttons, fields, pickers, segmented, toolbar icon buttons
+    static let hS: CGFloat = 28        // overlay icons, per-job hover actions
+    static let hTag: CGFloat = 22
+    static let iconL: CGFloat = 16
+    static let iconS: CGFloat = 14
+    static let controlH = hL
+
+    // Layout tokens.
+    static let toolbarH: CGFloat = 52
+    static let statusH: CGFloat = 30
+    static let inspectorW: CGFloat = 380
+    static let thumbW: CGFloat = 288
+    static let thumbH: CGFloat = 162    // 16:9 of thumbW
+    static let progressH: CGFloat = 6
+    static let addRowH: CGFloat = 64
+    static let sectionH: CGFloat = 44
+    static let dropW: CGFloat = 760
+    static let glyphBox: CGFloat = 64
+    static let glyphIcon: CGFloat = 30
+    static let trafficLightsInset: CGFloat = 78
+    static let dotSize: CGFloat = 7
+    static let spinnerSize: CGFloat = 11
+    static let pctW: CGFloat = 40
+    static let dividerH: CGFloat = 20
+    static let presetBarW: CGFloat = 22
+    static let presetBarH: CGFloat = 3
+    static let scrubH: CGFloat = 3
 
     static func fontXS(_ w: Font.Weight = .regular) -> Font { .system(size: 12, weight: w) }
     static func fontSM(_ w: Font.Weight = .regular) -> Font { .system(size: 13, weight: w) }
     static func fontMD(_ w: Font.Weight = .regular) -> Font { .system(size: 14, weight: w) }
+    static func fontLG(_ w: Font.Weight = .semibold) -> Font { .system(size: 17, weight: w) }
+    static let fontJob = Font.system(size: 15, weight: .semibold)
+    static let fontBig = Font.system(size: 22, weight: .semibold)
     static let mono = Font.system(size: 12, design: .monospaced)
-}
-
-// MARK: - Components
-
-enum TagStyle { case plain, live, warn, down, acc }
-
-struct Tag: View {
-    let text: String
-    var style: TagStyle = .plain
-    var mono = false
-    var height: CGFloat = 22
-    var body: some View {
-        Text(text)
-            .font(mono ? Theme.mono : Theme.fontXS())
-            .foregroundStyle(fg)
-            .lineLimit(1)
-            .padding(.horizontal, 9)
-            .frame(height: height)
-            .background(Capsule().fill(bg))
-            .fixedSize()
-    }
-    var fg: Color { switch style { case .plain: Theme.muted; case .live: Theme.live; case .warn: Theme.warn; case .down: Theme.down; case .acc: Theme.accent } }
-    var bg: Color { switch style { case .plain: Theme.raised; case .live: Theme.liveTint; case .warn: Theme.warnTint; case .down: Theme.downTint; case .acc: Theme.accentTint } }
-}
-
-struct HeaderLabel: View {
-    let text: String
-    var body: some View {
-        Text(text.uppercased()).font(.system(size: 12, weight: .semibold)).tracking(0.96).foregroundStyle(Theme.faint).lineLimit(1)
-    }
-}
-
-struct QMEButtonStyle: ButtonStyle {
-    enum Kind { case normal, primary, ghost, danger }
-    var kind: Kind = .normal
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(Theme.fontSM(.semibold))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 14)
-            .frame(height: Theme.controlH)
-            .background(bg(configuration))
-            .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(border, lineWidth: 1))
-            .opacity(configuration.isPressed ? 0.7 : 1)
-    }
-    var fg: Color { switch kind { case .primary: Color(hex: 0x06121f); case .danger: Theme.down; case .normal, .ghost: Theme.text } }
-    func bg(_ c: Configuration) -> Color {
-        switch kind {
-        case .primary: return Theme.accent
-        case .danger: return Theme.downTint
-        case .normal: return Theme.sunken
-        case .ghost: return Theme.panel
-        }
-    }
-    var border: Color { switch kind { case .primary: Theme.accent; case .danger: Theme.down; case .normal: Theme.line; case .ghost: Theme.lineSoft } }
-}
-
-struct QMESegmentedPill: View {
-    let options: [String]
-    @Binding var selected: Int
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options.indices, id: \.self) { i in
-                Button(options[i]) { selected = i }
-                    .font(Theme.fontSM())
-                    .foregroundStyle(i == selected ? Theme.text : Theme.muted)
-                    .padding(.horizontal, 11)
-                    .frame(height: Theme.controlH)
-                    .background(i == selected ? Theme.raised : Color.clear)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-            }
-        }
-        .padding(2)
-        .background(Theme.sunken)
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.line, lineWidth: 1))
-    }
-}
-
-/// Determinate progress bar: sunken track, accent fill, Theme tokens only.
-struct QMEProgressBar: View {
-    let fraction: Double
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.sunken)
-                Capsule().fill(Theme.accent)
-                    .frame(width: max(0, min(1, fraction)) * geo.size.width)
-            }
-        }
-        .frame(height: 8)
-        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
-    }
+    static let monoSM = Font.system(size: 13, design: .monospaced)
+    static func icon(_ size: CGFloat, _ w: Font.Weight = .medium) -> Font { .system(size: size, weight: w) }
 }

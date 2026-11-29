@@ -1,12 +1,33 @@
 import SwiftUI
 import AppKit
 
-/// Finder "Open With" / `open -a QME.app clip.mov` arrive here as one batch.
+/// Finder "Open With" / `open -a QME.app clip.mov` arrive as one `odoc` Apple event, possibly before any
+/// window exists. SwiftUI's own routing drops cold-launch opens for a `Window` scene, so the delegate
+/// claims the event itself and feeds the model directly.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func application(_ application: NSApplication, open urls: [URL]) {
-        Task { @MainActor in
-            for url in urls { AppModel.shared.openURL(url) }
+    func applicationWillFinishLaunching(_ notification: Notification) { register() }
+    func applicationDidFinishLaunching(_ notification: Notification) { register() }
+
+    private func register() {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleOpen(_:withReply:)),
+                                                     forEventClass: AEEventClass(kCoreEventClass),
+                                                     andEventID: AEEventID(kAEOpenDocuments))
+    }
+
+    @objc func handleOpen(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
+        guard let list = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return }
+        var urls: [URL] = []
+        if list.numberOfItems == 0, let u = Self.url(from: list) { urls = [u] }
+        for i in stride(from: 1, through: list.numberOfItems, by: 1) {
+            if let item = list.atIndex(i), let u = Self.url(from: item) { urls.append(u) }
         }
+        guard !urls.isEmpty else { return }
+        Task { @MainActor in AppModel.shared.add(urls) }
+    }
+
+    private static func url(from desc: NSAppleEventDescriptor) -> URL? {
+        guard let data = desc.coerce(toDescriptorType: DescType(typeFileURL))?.data else { return nil }
+        return URL(dataRepresentation: data, relativeTo: nil)
     }
 }
 
@@ -19,14 +40,15 @@ struct QMEApplication: App {
         Window("Quantum Media Encoder", id: "main") {
             MainView(model: model)
                 .frame(minWidth: 1180, minHeight: 760)
+                .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open…") { model.openFile() }.keyboardShortcut("o")
+                Button("Add Files…") { model.addFilesPanel() }.keyboardShortcut("o")
+                Button("Add Folder…") { model.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
             }
         }
     }
 }
-
