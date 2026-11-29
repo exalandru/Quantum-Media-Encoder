@@ -706,4 +706,24 @@ final class PipelineTests: XCTestCase {
         let rangeFacts = try await readFacts(out)
         XCTAssertEqual(rangeFacts.tags.range, "video")
     }
+
+    func testManyConcurrentProbesDoNotStarveThePool() async throws {
+        let source = try await makeSource(frames: 8)
+        let src = source
+        let start = Date()
+        try await withThrowingTaskGroup(of: ProbeReport.self) { group in
+            for _ in 0..<64 {
+                group.addTask { try await Pipeline.probe(src) }
+            }
+            var reports: [ProbeReport] = []
+            for try await report in group { reports.append(report) }
+            XCTAssertEqual(reports.count, 64)
+            guard let first = reports.first else { return }
+            for r in reports {
+                XCTAssertEqual(r.frameCount, first.frameCount)
+                XCTAssertEqual(r.isVFR, first.isVFR)
+            }
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30, "64 concurrent probes must finish well under 30 s")
+    }
 }

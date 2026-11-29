@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -71,6 +72,33 @@ public enum ProbeError: Error, Equatable {
     /// Refused on the file extension, before the file is opened.
     case unsupportedContainer(String)
     case noVideoTrack
+}
+
+
+/// Dedicated queue for blocking probe reads (AVAssetReader sample-buffer
+/// pulls and sample-cursor walks). Concurrent + userInitiated so a burst of
+/// probes cannot pin Swift's cooperative thread pool.
+private let probeBlockingQueue = DispatchQueue(label: "com.qme.probe.blocking", qos: .userInitiated, attributes: .concurrent)
+
+/// Executes `body` on `probeBlockingQueue` and resumes via a continuation.
+private func runBlocking<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+        probeBlockingQueue.async {
+            do {
+                continuation.resume(returning: try body())
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+}
+
+/// AVAsset/AVAssetTrack are not Sendable, but here they are only read inside
+/// the single closure passed to `runBlocking` (never concurrently, never
+/// after the closure returns), so boxing them is safe.
+private struct ProbeInputs: @unchecked Sendable {
+    let asset: AVURLAsset
+    let track: AVAssetTrack
 }
 
 /// Start of the first non-empty edit segment of a track = where its content
@@ -151,8 +179,9 @@ public enum Probe {
         let start = try await contentStart(of: vtrack)
         let duration = (trackRange.end - start).seconds
         let fps = nominalFPS > 0 ? Double(nominalFPS) : nil
-        let vfr = try isVFR(asset: asset, track: vtrack)
-        let frameCount = videoSampleCount(of: vtrack)
+        let inputs = ProbeInputs(asset: asset, track: vtrack)
+        let vfr = try await runBlocking { try isVFR(asset: inputs.asset, track: inputs.track) }
+        let frameCount = try await runBlocking { videoSampleCount(of: inputs.track) }
         let tags = VideoColorFacts(format)
         let height = Int(naturalSize.height)
         var assumedFields: [String] = []
