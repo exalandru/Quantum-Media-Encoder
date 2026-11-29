@@ -245,3 +245,56 @@ func readFacts(_ url: URL) async throws -> MediaFacts {
 func listing(_ dir: URL) -> [String] {
     ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
 }
+
+/// Writes an edit-list MOV at `url`: a synthesized base clip is copied into a
+/// new movie whose video track carries the given edit segments. Each segment is
+/// (sourceStart, sourceEnd, destinationStart), inserted via
+/// `AVMutableMovieTrack.insertTimeRange` (copySampleData). The base clip is
+/// written to a temp file next to `url` and removed. Inserts push existing
+/// content out of the destination track, so pass segments in REVERSE destination
+/// order (latest destination first) to keep earlier segments at their intended
+/// destination start.
+func makeEditListClip(at url: URL, spec: ClipSpec = ClipSpec(),
+                      segments: [(sourceStart: Double, sourceEnd: Double, destinationStart: Double)]) async throws {
+    let base = url.appendingPathExtension("base.mov")
+    try? FileManager.default.removeItem(at: base)
+    try? FileManager.default.removeItem(at: url)
+    try await makeClip(at: base, spec)
+    let asset = AVURLAsset(url: base)
+    guard let sourceTrack = try await asset.loadTracks(withMediaType: .video).first else {
+        throw FixtureError(message: "no video track in base clip")
+    }
+    let movie = AVMutableMovie()
+    let storage = AVMediaDataStorage(url: url, options: nil)
+    movie.defaultMediaDataStorage = storage
+    guard let track = movie.addMutableTrack(withMediaType: .video, copySettingsFrom: sourceTrack, options: nil) else {
+        throw FixtureError(message: "cannot add mutable video track")
+    }
+    for seg in segments {
+        let range = CMTimeRange(start: CMTime(seconds: seg.sourceStart, preferredTimescale: 600),
+                                end: CMTime(seconds: seg.sourceEnd, preferredTimescale: 600))
+        try track.insertTimeRange(range, of: sourceTrack,
+                                  at: CMTime(seconds: seg.destinationStart, preferredTimescale: 600),
+                                  copySampleData: true)
+    }
+    try movie.writeHeader(to: url, fileType: .mov, options: [])
+    try? FileManager.default.removeItem(at: base)
+}
+
+/// Frames delivered by a decoded-output AVAssetReader over the whole track (the
+/// same decoded output the pipeline uses for a ProRes 422 HQ conversion).
+func readerFrameCount(_ url: URL) async throws -> Int {
+    let asset = AVURLAsset(url: url)
+    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return 0 }
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(
+        track: track,
+        outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange])
+    reader.add(output)
+    reader.startReading()
+    var count = 0
+    while let buffer = output.copyNextSampleBuffer() {
+        if CMSampleBufferGetNumSamples(buffer) > 0 { count += 1 }
+    }
+    return count
+}

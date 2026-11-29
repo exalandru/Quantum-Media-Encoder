@@ -123,6 +123,68 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    // MARK: - Edit lists
+
+    /// Edit-list fixture: 120-frame base clip (4 s @ 30 fps), with the given
+    /// segments inserted into a new movie. Segments are
+    /// (sourceStart, sourceEnd, destinationStart), inserted in REVERSE
+    /// destination order (latest destination first).
+    private func makeEditListSource(_ name: String,
+                                    segments: [(sourceStart: Double, sourceEnd: Double, destinationStart: Double)]) async throws -> URL {
+        var spec = ClipSpec()
+        spec.frames = 120
+        spec.tags = tags709
+        let u = url(name)
+        try await makeEditListClip(at: u, spec: spec, segments: segments)
+        return u
+    }
+
+    private func assertEditListFixture(_ name: String, expectedFrames: Int,
+                                       segments: [(sourceStart: Double, sourceEnd: Double, destinationStart: Double)],
+                                       file: StaticString = #filePath, line: UInt = #line) async throws {
+        let source = try await makeEditListSource(name, segments: segments)
+        let report = try await Pipeline.probe(source)
+        let readerCount = try await readerFrameCount(source)
+        XCTAssertEqual(report.frameCount, expectedFrames, name, file: file, line: line)
+        XCTAssertEqual(report.frameCount, readerCount, "probe must count what the reader delivers", file: file, line: line)
+        let out = url("\(name).out.mov")
+        let result = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .proRes422HQ),
+                                                destination: out)
+        XCTAssertEqual(result.framesWritten, expectedFrames, name, file: file, line: line)
+        XCTAssertEqual(result.framesWritten, report.frameCount, name, file: file, line: line)
+    }
+
+    func testEditListTrimStartMidFrame() async throws {
+        // 0.517 s at 30 fps — the iPhone repro's trim point.
+        try await assertEditListFixture("trim-start-mid.mov", expectedFrames: 105,
+                                        segments: [(0.517, 4.0, 0.0)])
+    }
+
+    func testEditListTrimStartOnFrameBoundary() async throws {
+        // 0.5 s at 30 fps — exactly 15 frames.
+        try await assertEditListFixture("trim-start-boundary.mov", expectedFrames: 105,
+                                        segments: [(0.5, 4.0, 0.0)])
+    }
+
+    func testEditListTrimEnd() async throws {
+        // Drop the last 0.5 s (15 frames).
+        try await assertEditListFixture("trim-end.mov", expectedFrames: 105,
+                                        segments: [(0.0, 3.5, 0.0)])
+    }
+
+    func testEditListTrimBothEnds() async throws {
+        // Drop 0.5 s at both ends.
+        try await assertEditListFixture("trim-both.mov", expectedFrames: 90,
+                                        segments: [(0.5, 3.5, 0.0)])
+    }
+
+    func testEditListTwoSegments() async throws {
+        // Two non-empty segments ([0, 1.5) and [3.0, 4.0) of the media, presented
+        // contiguously at [0, 1.5) and [3.0, 4.0) of the presentation timeline).
+        try await assertEditListFixture("two-segments.mov", expectedFrames: 75,
+                                        segments: [(3.0, 4.0, 1.5), (0.0, 1.5, 0.0)])
+    }
+
     // MARK: - Codec × container matrix, pixel formats
 
     func testEveryCodecContainerCombination() async throws {

@@ -144,12 +144,35 @@ private func isVFR(asset: AVURLAsset, track: AVAssetTrack) throws -> Bool {
 }
 
 /// Exact video sample count without decoding or reading media data: the
-/// sample cursor walks the track's sample table. nil only when the track
-/// cannot provide cursors.
-func videoSampleCount(of track: AVAssetTrack) -> Int? {
-    guard let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return nil }
-    let stepped = cursor.stepInDecodeOrder(byCount: Int64(Int32.max))
-    return Int(stepped) + 1
+/// sample cursor walks the track's samples in PRESENTATION order, and a
+/// sample is counted when its presentation interval [pts, pts+duration)
+/// overlaps the source (media) time range of at least one non-empty edit
+/// segment — exactly the samples AVAssetReader presents. Half-open
+/// comparison (exact CMTime, no Double seconds): `pts < segEnd &&
+/// pts+duration > segStart`. A track without segments counts every sample.
+func videoSampleCount(of track: AVAssetTrack, segments: [AVAssetTrackSegment]) -> Int? {
+    guard let cursor = track.makeSampleCursor(presentationTimeStamp: .zero) else { return nil }
+    let sourceRanges = segments.filter { !$0.isEmpty }.map { $0.timeMapping.source }
+    var count = 0
+    while true {
+        let pts = cursor.presentationTimeStamp
+        guard pts.isValid else { break }
+        if segments.isEmpty {
+            count += 1
+        } else {
+            let dur = cursor.currentSampleDuration
+            let end = (dur.isValid && dur != .indefinite) ? CMTimeAdd(pts, dur) : pts
+            if sourceRanges.contains(where: { range in
+                CMTimeCompare(pts, range.end) < 0
+                    && CMTimeCompare(end, range.start) > 0
+            }) {
+                count += 1
+            }
+        }
+        let stepped = cursor.stepInPresentationOrder(byCount: 1)
+        if stepped <= 0 { break }
+    }
+    return count
 }
 
 private func codecName(_ fourcc: String) -> String {
@@ -189,8 +212,9 @@ public enum Probe {
         let duration = (trackRange.end - start).seconds
         let fps = nominalFPS > 0 ? Double(nominalFPS) : nil
         let inputs = ProbeInputs(asset: asset, track: vtrack)
+        let segments = try await vtrack.load(.segments)
         let vfr = try await runBlocking { try isVFR(asset: inputs.asset, track: inputs.track) }
-        let frameCount = try await runBlocking { videoSampleCount(of: inputs.track) }
+        let frameCount = try await runBlocking { videoSampleCount(of: inputs.track, segments: segments) }
         let tags = VideoColorFacts(format)
         let height = Int(naturalSize.height)
         var assumedFields: [String] = []
