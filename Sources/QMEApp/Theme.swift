@@ -29,6 +29,9 @@ enum Theme {
     static let accentTint = Color(hex: 0x5eb8ff, opacity: 0.16)
     static let overlayDark = Color(hex: 0x0d1117, opacity: 0.72)
     static let shade = Color(hex: 0x0d1117, opacity: 0.45)
+    /// Import sheet backdrop (mockup `.dim`: rgba(5,7,10,.55) + blur 3px).
+    static let sheetBackdrop = Color(hex: 0x05070a, opacity: 0.55)
+    static let sheetBackdropBlur: CGFloat = 3
     static let onAccent = Color(hex: 0x06121f)
     static let window = Color(hex: 0x05070a)
     static let windowBorder = Color(hex: 0x2a3342)

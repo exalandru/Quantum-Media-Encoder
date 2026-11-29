@@ -80,28 +80,17 @@ enum OutputNaming {
 enum FileCollector {
     static let movieExtensions: Set<String> = ["mov", "mp4", "m4v"]
 
-    /// Files pass through (the probe decides); folders expand to the movie files inside, non-recursive.
+    /// Splits chosen / dropped URLs: files pass straight through (the probe decides); folders open the import sheet.
     @concurrent
-    static func expand(_ urls: [URL]) async -> [URL] {
-        var out: [URL] = []
+    static func partition(_ urls: [URL]) async -> (files: [URL], folders: [URL]) {
+        var files: [URL] = [], folders: [URL] = []
         let fm = FileManager.default
         for url in urls {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
-            if isDir.boolValue {
-                let contents = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentTypeKey],
-                                                            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])) ?? []
-                let movies = contents.filter { f in
-                    if movieExtensions.contains(f.pathExtension.lowercased()) { return true }
-                    let type = (try? f.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-                    return type?.conforms(to: .movie) ?? false
-                }
-                out.append(contentsOf: movies.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending })
-            } else {
-                out.append(url)
-            }
+            if isDir.boolValue { folders.append(url) } else { files.append(url) }
         }
-        return out
+        return (files, folders)
     }
 }
 

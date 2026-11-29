@@ -21,6 +21,7 @@ final class AppModel: ProbeSink {
     var queueRunning = false
     var inspectorOpen = true
     var newFilesPresetID = Preset.default.id
+    var importSheet: ImportSheetModel?
     private var anchor: UUID?
     private var runningTask: Task<Void, Never>?
     @ObservationIgnored private lazy var probeScheduler = ProbeScheduler(sink: self)
@@ -76,9 +77,33 @@ final class AppModel: ProbeSink {
 
     func add(_ urls: [URL]) {
         Task {
-            let files = await FileCollector.expand(urls)
-            enqueue(files)
+            let (files, folders) = await FileCollector.partition(urls)
+            enqueue(files, preset: newFilesPreset)
+            if !folders.isEmpty { openImportSheet(folders) }
         }
+    }
+
+    // MARK: Import-from-folder sheet
+
+    /// Folders always open the sheet; a folder arriving while it is open merges into it.
+    func openImportSheet(_ folders: [URL]) {
+        if let sheet = importSheet { sheet.merge(folders) } else {
+            importSheet = ImportSheetModel(folders: folders, presetID: newFilesPresetID)
+        }
+    }
+
+    func cancelImportSheet() {
+        importSheet?.cancelScan()
+        importSheet = nil
+    }
+
+    /// Checked files become jobs with the sheet's preset, in list order, through the same scheduler as loose files.
+    func confirmImportSheet() {
+        guard let sheet = importSheet else { return }
+        let urls = sheet.selection.checkedFiles.map(\.url)
+        let preset = Preset.find(sheet.presetID)
+        cancelImportSheet()
+        enqueue(urls, preset: preset)
     }
 
     func handleDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -100,9 +125,8 @@ final class AppModel: ProbeSink {
 
     /// Appends one card per file at once and hands the files to the app-wide scheduler (FIFO, bounded).
     /// No per-file task is ever created here.
-    private func enqueue(_ urls: [URL]) {
+    private func enqueue(_ urls: [URL], preset: Preset) {
         guard !urls.isEmpty else { return }
-        let preset = newFilesPreset
         let newJobs = urls.map { Job(url: $0, preset: preset) }
         jobs.append(contentsOf: newJobs)
         if selection.isEmpty, let first = newJobs.first { selection = [first.id]; anchor = first.id }

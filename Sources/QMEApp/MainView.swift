@@ -20,7 +20,23 @@ struct MainView: View {
             StatusBarView(model: model)
         }
         .background(Theme.bg)
+        // Mockup: the window behind the sheet stays legible, lightly blurred (CSS blur 3px).
+        .blur(radius: model.importSheet == nil ? 0 : Theme.sheetBackdropBlur)
         .ignoresSafeArea()
+        .overlay { importOverlay }
+    }
+
+    /// The sheet hangs under the toolbar; the window behind it is dimmed and blurred and cannot be clicked.
+    @ViewBuilder private var importOverlay: some View {
+        if let sheet = model.importSheet {
+            ZStack(alignment: .top) {
+                Rectangle().fill(Theme.sheetBackdrop).contentShape(Rectangle()).onTapGesture {}
+                ImportSheetView(sheet: sheet, onCancel: { model.cancelImportSheet() }, onImport: { model.confirmImportSheet() })
+                    .padding(.top, Theme.toolbarH)
+            }
+            .ignoresSafeArea()
+            .transition(.opacity)
+        }
     }
 }
 
