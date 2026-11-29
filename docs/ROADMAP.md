@@ -76,7 +76,10 @@ Compressor depth available in the inspector.
 Gate: full manual workflow on real material (probe→preset→queue→done), job
 store survives app restart mid-run, cancel mid-job leaves no final file.
 
-## E4 — Watch folders + destinations + resume
+## E4 — Watch folders + destinations + resume (moved to v2, decision 2026-11-29)
+
+Not part of v1: the user ranks it a v2 idea. The Watch folders toolbar button stays
+"Coming soon" until then.
 
 FSEvents watcher with settle-detection (files still copying are never picked
 up), per-folder recipe binding, destination rules (fixed dir / alongside /
@@ -112,7 +115,7 @@ distribution assumption).
 
 Replaces HandBrake for the user's real week of work: iPhone/BMD/NLE sources →
 ProRes masters and H.264/HEVC deliverables, correct tags, exact frames,
-watch-folder automation, no perceptible sync drift. If it does that while
+no perceptible sync drift (watch-folder automation moved to v2). If it does that while
 HandBrake runs circles slower (hardware encode), v1 is done.
 
 ## Validation matrix
