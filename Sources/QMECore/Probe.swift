@@ -31,13 +31,16 @@ public struct ProbeReport: Codable, Sendable {
     public var audioSampleRate: Double?
     public var audioBitrate: Int?
     public var warnings: [String]
+    /// Fields that rule 3 would assume (BT.709) with an empty recipe: source
+    /// tag missing AND video height >= 720. Computed, never stored by callers.
+    public var assumedColorFields: [String]
 
     public init(url: String, container: String, supported: Bool, duration: Double, videoStart: Double,
                 videoCodec: String, videoCodecName: String, width: Int, height: Int,
                 fps: Double?, isVFR: Bool, frameCount: Int?,
                 primaries: String?, transfer: String?, matrix: String?, range: String,
                 audioFormat: String?, audioChannels: Int?, audioSampleRate: Double?, audioBitrate: Int?,
-                warnings: [String]) {
+                warnings: [String], assumedColorFields: [String] = []) {
         self.url = url
         self.container = container
         self.supported = supported
@@ -59,6 +62,7 @@ public struct ProbeReport: Codable, Sendable {
         self.audioSampleRate = audioSampleRate
         self.audioBitrate = audioBitrate
         self.warnings = warnings
+        self.assumedColorFields = assumedColorFields
     }
 }
 
@@ -150,6 +154,13 @@ public enum Probe {
         let vfr = try isVFR(asset: asset, track: vtrack)
         let frameCount = videoSampleCount(of: vtrack)
         let tags = VideoColorFacts(format)
+        let height = Int(naturalSize.height)
+        var assumedFields: [String] = []
+        if height >= 720 {
+            if tags.primaries == nil { assumedFields.append("primaries") }
+            if tags.transfer == nil { assumedFields.append("transfer") }
+            if tags.matrix == nil { assumedFields.append("matrix") }
+        }
 
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
         var audioFormat: String? = nil
@@ -198,7 +209,8 @@ public enum Probe {
             audioChannels: audioChannels,
             audioSampleRate: audioSampleRate,
             audioBitrate: audioBitrate,
-            warnings: warnings
+            warnings: warnings,
+            assumedColorFields: assumedFields
         )
     }
 }

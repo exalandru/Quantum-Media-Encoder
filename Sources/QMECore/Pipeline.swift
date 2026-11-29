@@ -69,6 +69,9 @@ public struct ConvertResult: Sendable {
     public var pixelFormat: OSType
     /// True only if at least one audio track was actually copied into the output.
     public var audioPassedThrough: Bool
+    /// Fields actually assumed (BT.709) for this conversion: source tag missing
+    /// and height >= 720, with no recipe value for the field.
+    public var assumedColorFields: [String]
 }
 
 /// Test seams (internal). Production callers never set these.
@@ -199,11 +202,28 @@ public enum Pipeline {
 
         // --- Color tags: per field, recipe wins, else the source's own ---
         let sourceTags = VideoColorFacts(sourceFormat)
-        let expected = (
+        let expected0 = (
             primaries: recipe.colorTags.primaries ?? sourceTags.primaries,
             transfer: recipe.colorTags.transfer ?? sourceTags.transfer,
             matrix: recipe.colorTags.matrix ?? sourceTags.matrix
         )
+        // Rule 3: only for height >= 720 — the BT.709 constant, recorded as assumed.
+        var expected = expected0
+        var assumed: [String] = []
+        if report.height >= 720 {
+            if expected.primaries == nil {
+                expected.primaries = kCVImageBufferColorPrimaries_ITU_R_709_2 as String
+                assumed.append("primaries")
+            }
+            if expected.transfer == nil {
+                expected.transfer = kCVImageBufferTransferFunction_ITU_R_709_2 as String
+                assumed.append("transfer")
+            }
+            if expected.matrix == nil {
+                expected.matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
+                assumed.append("matrix")
+            }
+        }
         var missing: [String] = []
         if expected.primaries == nil { missing.append("primaries") }
         if expected.transfer == nil { missing.append("transfer") }
@@ -211,7 +231,7 @@ public enum Pipeline {
         // Fail closed. The writer can only tag all three or none, and AVFoundation
         // invents default tags (measured: SMPTE_C for an untagged SD-sized source)
         // when none are given, so an unresolved field would silently drift.
-        // Untagged source + silent recipe therefore needs an explicit declaration.
+        // Only height < 720 stays refused under an empty recipe (rule 4).
         guard missing.isEmpty else {
             throw PipelineError.colorTagsIncomplete(missing: missing)
         }
@@ -409,7 +429,8 @@ public enum Pipeline {
             sourceDuration: report.duration,
             writtenDuration: verified,
             pixelFormat: candidate.osType,
-            audioPassedThrough: !audioInputs.isEmpty
+            audioPassedThrough: !audioInputs.isEmpty,
+            assumedColorFields: assumed
         )
     }
 

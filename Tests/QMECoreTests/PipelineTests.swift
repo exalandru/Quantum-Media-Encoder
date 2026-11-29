@@ -621,6 +621,75 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(declaredFacts.tags.primaries, tags709.primaries)
     }
 
+    // MARK: - Assumed BT.709 (R2)
+
+    func testUntaggedHDSourceAssumesBT709() async throws {
+        let source = try await makeSource("untagged720.mov") {
+            $0.tags = nil; $0.width = 1280; $0.height = 720
+        }
+        let report = try await Pipeline.probe(source)
+        XCTAssertEqual(report.assumedColorFields, ["primaries", "transfer", "matrix"])
+        let out = url("out.mov")
+        let result = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
+                                                destination: out)
+        XCTAssertEqual(result.assumedColorFields, ["primaries", "transfer", "matrix"])
+        let tags = try await readFacts(out).tags
+        XCTAssertEqual(tags.primaries, tags709.primaries)
+        XCTAssertEqual(tags.transfer, tags709.transfer)
+        XCTAssertEqual(tags.matrix, tags709.matrix)
+    }
+
+    func testMatrixOnlyTaggedHDSourceAssumesTheRest() async throws {
+        let source = try await makeSource("matrix-only.mov") {
+            $0.tags = (nil, nil, tags709.matrix); $0.width = 1280; $0.height = 720
+        }
+        let out = url("out.mov")
+        let result = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
+                                                destination: out)
+        XCTAssertEqual(result.assumedColorFields, ["primaries", "transfer"])
+        let tags = try await readFacts(out).tags
+        XCTAssertEqual(tags.matrix, tags709.matrix, "source matrix kept")
+        XCTAssertEqual(tags.primaries, tags709.primaries, "assumed")
+        XCTAssertEqual(tags.transfer, tags709.transfer, "assumed")
+    }
+
+    func testDeclaredPrimariesOnUntaggedHDSourceIsNotAssumed() async throws {
+        let source = try await makeSource("untagged720-declared.mov") {
+            $0.tags = nil; $0.width = 1280; $0.height = 720
+        }
+        let out = url("out.mov")
+        let result = try await Pipeline.convert(
+            url: source,
+            recipe: Recipe(container: .mov, codec: .h264,
+                           colorTags: ColorTags(primaries: tags709.primaries)),
+            destination: out)
+        XCTAssertEqual(result.assumedColorFields, ["transfer", "matrix"])
+        let tags = try await readFacts(out).tags
+        XCTAssertEqual(tags.primaries, tags709.primaries, "declared primaries carried")
+    }
+
+    func testUntaggedSDSourceStillRefused() async throws {
+        let source = try await makeSource("untagged-sd.mov") {
+            $0.tags = nil; $0.width = 640; $0.height = 360
+        }
+        let before = listing(dir)
+        await assertThrows(.colorTagsIncomplete(missing: ["primaries", "transfer", "matrix"])) {
+            _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
+                                           destination: self.url("out.mov"))
+        }
+        assertNoNewFiles(before)
+    }
+
+    func testFullyTaggedSourceAssumesNothing() async throws {
+        let source = try await makeSource()
+        let report = try await Pipeline.probe(source)
+        XCTAssertEqual(report.assumedColorFields, [])
+        let out = url("out.mov")
+        let result = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
+                                                destination: out)
+        XCTAssertEqual(result.assumedColorFields, [])
+    }
+
     func testRangeIsDerivedFromPixelFormatAndConflictsAreRefused() async throws {
         let source = try await makeSource()
         let before = listing(dir)

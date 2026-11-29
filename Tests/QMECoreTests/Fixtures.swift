@@ -17,7 +17,8 @@ struct ClipSpec {
     /// Video PTS offset on the source timeline (the writer session starts at 0).
     var videoOffset = 0.0
     var reorder = false
-    var tags: (primaries: String, transfer: String, matrix: String)? = nil
+    /// Partial tags are allowed (nil per field); the fixture writes only the set ones.
+    var tags: (primaries: String?, transfer: String?, matrix: String?)? = nil
     var audio: AudioKind? = nil
     var optimizeForNetwork = false
 }
@@ -102,10 +103,16 @@ func makeClip(at url: URL, _ spec: ClipSpec = ClipSpec()) async throws {
         settings[AVVideoCompressionPropertiesKey] = [AVVideoAllowFrameReorderingKey: spec.reorder]
     }
     if let t = spec.tags {
-        settings[AVVideoColorPropertiesKey] = [
-            AVVideoColorPrimariesKey: t.primaries, AVVideoTransferFunctionKey: t.transfer,
-            AVVideoYCbCrMatrixKey: t.matrix,
-        ]
+        var colorProps: [String: Any] = [:]
+        if let p = t.primaries { colorProps[AVVideoColorPrimariesKey] = p }
+        if let tr = t.transfer { colorProps[AVVideoTransferFunctionKey] = tr }
+        if let m = t.matrix { colorProps[AVVideoYCbCrMatrixKey] = m }
+        if !colorProps.isEmpty {
+            // AVAssetWriter requires all three color keys unless the
+            // log-transfer-function key is present; pass it to allow partial sets.
+            if colorProps.count < 3 { colorProps["LogTransferFunction"] = "1" }
+            settings[AVVideoColorPropertiesKey] = colorProps
+        }
     }
     let video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
     guard writer.canAdd(video) else { throw FixtureError(message: "cannot add fixture video input") }

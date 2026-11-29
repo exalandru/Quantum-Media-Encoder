@@ -110,7 +110,8 @@ case "convert":
     do {
         let result = try await Pipeline.convert(url: sourceURL, recipe: recipe, destination: destination,
                                                   overwrite: flags["overwrite"] != nil)
-        print("OK frames=\(result.framesWritten) source=\(String(format: "%.2f", result.sourceDuration))s written=\(String(format: "%.2f", result.writtenDuration))s audio=\(result.audioPassedThrough) out=\(result.outputURL.path)")
+        let assumed = result.assumedColorFields.isEmpty ? "none" : result.assumedColorFields.joined(separator: ",")
+        print("OK frames=\(result.framesWritten) source=\(String(format: "%.2f", result.sourceDuration))s written=\(String(format: "%.2f", result.writtenDuration))s audio=\(result.audioPassedThrough) out=\(result.outputURL.path) assumed=\(assumed)")
     } catch {
         fail("convert failed: \(error.localizedDescription) [\(error)]", 2)
     }
