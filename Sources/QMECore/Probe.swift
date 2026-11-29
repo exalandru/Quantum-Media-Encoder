@@ -1,0 +1,204 @@
+import Foundation
+import AVFoundation
+import CoreMedia
+import CoreVideo
+
+/// Everything the engine knows about a source before it can be converted.
+/// Every field is measured, never assumed; unknown fields are nil, not guessed.
+public struct ProbeReport: Codable, Sendable {
+    public var url: String
+    public var container: String
+    public var supported: Bool
+    /// Duration of the VIDEO track's content (leading empty edits excluded),
+    /// not `asset.duration` (which includes audio and offsets).
+    public var duration: Double
+    /// Presentation time of the first video content, source timeline.
+    public var videoStart: Double
+    public var videoCodec: String
+    public var videoCodecName: String
+    public var width: Int
+    public var height: Int
+    public var fps: Double?
+    public var isVFR: Bool
+    public var frameCount: Int?
+    public var primaries: String?
+    public var transfer: String?
+    public var matrix: String?
+    /// "video" (limited) or "full"; an absent flag means video range.
+    public var range: String
+    public var audioFormat: String?
+    public var audioChannels: Int?
+    public var audioSampleRate: Double?
+    public var audioBitrate: Int?
+    public var warnings: [String]
+
+    public init(url: String, container: String, supported: Bool, duration: Double, videoStart: Double,
+                videoCodec: String, videoCodecName: String, width: Int, height: Int,
+                fps: Double?, isVFR: Bool, frameCount: Int?,
+                primaries: String?, transfer: String?, matrix: String?, range: String,
+                audioFormat: String?, audioChannels: Int?, audioSampleRate: Double?, audioBitrate: Int?,
+                warnings: [String]) {
+        self.url = url
+        self.container = container
+        self.supported = supported
+        self.duration = duration
+        self.videoStart = videoStart
+        self.videoCodec = videoCodec
+        self.videoCodecName = videoCodecName
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.isVFR = isVFR
+        self.frameCount = frameCount
+        self.primaries = primaries
+        self.transfer = transfer
+        self.matrix = matrix
+        self.range = range
+        self.audioFormat = audioFormat
+        self.audioChannels = audioChannels
+        self.audioSampleRate = audioSampleRate
+        self.audioBitrate = audioBitrate
+        self.warnings = warnings
+    }
+}
+
+public enum ProbeError: Error, Equatable {
+    case unreadableAsset(String)
+    /// Refused on the file extension, before the file is opened.
+    case unsupportedContainer(String)
+    case noVideoTrack
+}
+
+/// Start of the first non-empty edit segment of a track = where its content
+/// begins on the source timeline. A leading empty edit (a start offset) is not
+/// content. Tracks without segments start at the track's own start.
+func contentStart(of track: AVAssetTrack) async throws -> CMTime {
+    let segments = try await track.load(.segments)
+    if let first = segments.first(where: { !$0.isEmpty }) {
+        return first.timeMapping.target.start
+    }
+    return try await track.load(.timeRange).start
+}
+
+/// Sample-duration scan over the first N samples: equal durations = CFR,
+/// anything else = VFR. Honest and cheap (never scans the whole file).
+private func isVFR(asset: AVURLAsset, track: AVAssetTrack) throws -> Bool {
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    let reader = try AVAssetReader(asset: asset)
+    reader.add(output)
+    guard reader.startReading() else {
+        throw ProbeError.unreadableAsset("reader failed to start: \(reader.error?.localizedDescription ?? "unknown")")
+    }
+    var durations: Set<Double> = []
+    var scanned = 0
+    while scanned < 32 {
+        guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
+        // Marker-only buffers carry no media — not frames.
+        if CMSampleBufferGetNumSamples(sampleBuffer) == 0 { continue }
+        durations.insert(CMTimeGetSeconds(CMSampleBufferGetDuration(sampleBuffer)))
+        scanned += 1
+    }
+    reader.cancelReading()
+    return durations.count > 1
+}
+
+/// Exact video sample count without decoding or reading media data: the
+/// sample cursor walks the track's sample table. nil only when the track
+/// cannot provide cursors.
+func videoSampleCount(of track: AVAssetTrack) -> Int? {
+    guard let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return nil }
+    let stepped = cursor.stepInDecodeOrder(byCount: Int64(Int32.max))
+    return Int(stepped) + 1
+}
+
+private func codecName(_ fourcc: String) -> String {
+    switch fourcc {
+    case "avc1", "avc3": return "H.264"
+    case "hvc1", "hev1", "dvh1": return "HEVC"
+    case "apch", "apcn", "apcs", "apco", "ap4h", "ap4x": return "ProRes"
+    case "jpeg": return "JPEG"
+    case "mjpeg", "jmfg": return "MJPEG"
+    default: return fourcc
+    }
+}
+
+public enum Probe {
+    public static func probe(_ url: URL) async throws -> ProbeReport {
+        let asset = AVURLAsset(url: url)
+        let container = url.pathExtension.lowercased()
+        guard OutputContainer.from(container) != nil else {
+            throw ProbeError.unsupportedContainer(container)
+        }
+
+        let vtracks: [AVAssetTrack]
+        do {
+            vtracks = try await asset.loadTracks(withMediaType: .video)
+        } catch {
+            throw ProbeError.unreadableAsset(error.localizedDescription)
+        }
+        guard let vtrack = vtracks.first else { throw ProbeError.noVideoTrack }
+
+        let (formats, naturalSize, nominalFPS, trackRange) = try await vtrack.load(
+            .formatDescriptions, .naturalSize, .nominalFrameRate, .timeRange)
+        guard let format = formats.first else {
+            throw ProbeError.unreadableAsset("no format description")
+        }
+        let videoCodec = fourccString(CMFormatDescriptionGetMediaSubType(format))
+        let start = try await contentStart(of: vtrack)
+        let duration = (trackRange.end - start).seconds
+        let fps = nominalFPS > 0 ? Double(nominalFPS) : nil
+        let vfr = try isVFR(asset: asset, track: vtrack)
+        let frameCount = videoSampleCount(of: vtrack)
+        let tags = VideoColorFacts(format)
+
+        let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
+        var audioFormat: String? = nil
+        var audioChannels: Int? = nil
+        var audioSampleRate: Double? = nil
+        var audioBitrate: Int? = nil
+        if let audioTrack {
+            let (audioFormats, rate) = try await audioTrack.load(.formatDescriptions, .estimatedDataRate)
+            audioBitrate = Int(rate)
+            if let desc = audioFormats.first {
+                audioFormat = fourccString(CMFormatDescriptionGetMediaSubType(desc))
+                if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+                    audioChannels = Int(asbd.pointee.mChannelsPerFrame)
+                    audioSampleRate = Double(asbd.pointee.mSampleRate)
+                }
+            }
+        }
+
+        var warnings: [String] = []
+        if fps == nil { warnings.append("nominal frame rate unavailable") }
+
+        // V1 refuses HDR rather than silently washing it out (decision 2026-11-28).
+        if tags.isHDR {
+            warnings.append("HDR source (PQ/HLG/BT.2020) — refused in V1 (simple conversion only)")
+        }
+        let supported = !tags.isHDR
+
+        return ProbeReport(
+            url: url.path,
+            container: container,
+            supported: supported,
+            duration: duration,
+            videoStart: start.seconds,
+            videoCodec: videoCodec,
+            videoCodecName: codecName(videoCodec),
+            width: Int(naturalSize.width),
+            height: Int(naturalSize.height),
+            fps: fps,
+            isVFR: vfr,
+            frameCount: frameCount,
+            primaries: tags.primaries,
+            transfer: tags.transfer,
+            matrix: tags.matrix,
+            range: tags.range,
+            audioFormat: audioFormat,
+            audioChannels: audioChannels,
+            audioSampleRate: audioSampleRate,
+            audioBitrate: audioBitrate,
+            warnings: warnings
+        )
+    }
+}
