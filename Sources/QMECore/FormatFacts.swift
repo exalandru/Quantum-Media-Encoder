@@ -42,6 +42,42 @@ struct VideoColorFacts: Equatable, Sendable {
     }
 }
 
+/// Chroma location declared by a format description (`ChromaLocationTopField` /
+/// `ChromaLocationBottomField`, values `kCVImageBufferChromaLocation_*`).
+struct ChromaLocationFacts: Equatable, Sendable {
+    var topField: String?
+    var bottomField: String?
+
+    init(topField: String?, bottomField: String?) {
+        self.topField = topField
+        self.bottomField = bottomField
+    }
+
+    init(_ fd: CMFormatDescription) {
+        func string(_ key: CFString) -> String? { CMFormatDescriptionGetExtension(fd, extensionKey: key) as? String }
+        topField = string(kCVImageBufferChromaLocationTopFieldKey)
+        bottomField = string(kCVImageBufferChromaLocationBottomFieldKey)
+    }
+
+    /// The declared location; nil when nothing is declared. When both fields are
+    /// declared and differ, the description is reported as "Top=<a>,Bottom=<b>"
+    /// (never a supported siting).
+    var declared: String? {
+        switch (topField, bottomField) {
+        case (nil, nil): return nil
+        case (let t?, nil): return t
+        case (nil, let b?): return b
+        case (let t?, let b?): return t == b ? t : "Top=\(t),Bottom=\(b)"
+        }
+    }
+
+    /// Declared or the industry default for 4:2:0 / 4:2:2 video (Left). Never Center.
+    var resolved: (name: String, assumed: Bool) {
+        if let declared { return (declared, false) }
+        return (ColorMath.Siting.left.cvName, true)
+    }
+}
+
 /// What an encoded video stream actually is, read back from its sample
 /// description (codec fourcc + codec configuration record).
 struct EncodedVideoFacts: Equatable, Sendable {

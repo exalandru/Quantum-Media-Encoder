@@ -132,30 +132,36 @@ private func resample1D(_ values: [Double], origin: Double, scale: Double, dstLe
 
 /// The golden: independent double-precision implementation of the documented
 /// chain, built on the SAME ColorMath constants and tap enumeration.
-func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
-                    source: ColorMath.Matrix, destination: ColorMath.Matrix) -> TestFrame {
-    let q = ColorMath.Quant(bits: f.bits)
-    // Chroma to full resolution (horizontal then vertical), chroma centred in its footprint.
-    func upsample(_ plane: [Double]) -> [Double] {
-        var rows = plane
-        var width = f.cw
-        if f.subX == 2 {
-            rows = []
-            for r in 0..<f.ch {
-                rows += resample1D(Array(plane[(r * f.cw)..<((r + 1) * f.cw)]), origin: 0, scale: 0.5, dstLen: f.w)
-            }
-            width = f.w
+/// Chroma plane to full resolution (horizontal then vertical) at the given siting.
+func upsampleChroma(_ f: TestFrame, _ plane: [Double], siting: ColorMath.Siting) -> [Double] {
+    var rows = plane
+    var width = f.cw
+    if f.subX == 2 {
+        rows = []
+        let origin = ColorMath.upsampleOrigin(shift: siting.shiftX)
+        for r in 0..<f.ch {
+            rows += resample1D(Array(plane[(r * f.cw)..<((r + 1) * f.cw)]), origin: origin, scale: 0.5, dstLen: f.w)
         }
-        guard f.subY == 2 else { return rows }
-        var out = [Double](repeating: 0, count: width * f.h)
-        for c in 0..<width {
-            let col = (0..<f.ch).map { rows[$0 * width + c] }
-            let up = resample1D(col, origin: 0, scale: 0.5, dstLen: f.h)
-            for r in 0..<f.h { out[r * width + c] = up[r] }
-        }
-        return out
+        width = f.w
     }
-    let cbFull = upsample(f.cb), crFull = upsample(f.cr)
+    guard f.subY == 2 else { return rows }
+    var out = [Double](repeating: 0, count: width * f.h)
+    let origin = ColorMath.upsampleOrigin(shift: siting.shiftY)
+    for c in 0..<width {
+        let col = (0..<f.ch).map { rows[$0 * width + c] }
+        let up = resample1D(col, origin: origin, scale: 0.5, dstLen: f.h)
+        for r in 0..<f.h { out[r * width + c] = up[r] }
+    }
+    return out
+}
+
+func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
+                    source: ColorMath.Matrix, destination: ColorMath.Matrix,
+                    sourceSiting: ColorMath.Siting = .left,
+                    destinationSiting: ColorMath.Siting = .left) -> TestFrame {
+    let q = ColorMath.Quant(bits: f.bits)
+    let cbFull = upsampleChroma(f, f.cb, siting: sourceSiting)
+    let crFull = upsampleChroma(f, f.cr, siting: sourceSiting)
 
     // Crop window → R'G'B'.
     var rgb = [[Double]](repeating: [Double](repeating: 0, count: g.cropW * g.cropH), count: 3)
@@ -200,18 +206,22 @@ func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
             out.y.append(ColorMath.quantise(q.yOffset + q.yRange * v.y, maxCode: q.maxCode))
         }
     }
+    // Chroma at the output siting: ColorMath's downsample taps per subsampled axis, clamped reads.
+    let tx = f.subX == 2 ? ColorMath.downsampleTaps(cosited: destinationSiting.cositedX) : (first: 0, weights: [1.0])
+    let ty = f.subY == 2 ? ColorMath.downsampleTaps(cosited: destinationSiting.cositedY) : (first: 0, weights: [1.0])
     for cy in 0..<out.ch {
         for cx in 0..<out.cw {
             var sb = 0.0, sr = 0.0
-            for dy in 0..<f.subY {
-                for dx in 0..<f.subX {
-                    let v = yccFull[(cy * f.subY + dy) * g.outW + cx * f.subX + dx]
-                    sb += v.cb; sr += v.cr
+            for (iy, wy) in ty.weights.enumerated() {
+                for (ix, wx) in tx.weights.enumerated() {
+                    let yy = min(max(cy * f.subY + ty.first + iy, 0), g.outH - 1)
+                    let xx = min(max(cx * f.subX + tx.first + ix, 0), g.outW - 1)
+                    let v = yccFull[yy * g.outW + xx]
+                    sb += wx * wy * v.cb; sr += wx * wy * v.cr
                 }
             }
-            let n = Double(f.subX * f.subY)
-            out.cb.append(ColorMath.quantise(q.cOffset + q.cRange * sb / n, maxCode: q.maxCode))
-            out.cr.append(ColorMath.quantise(q.cOffset + q.cRange * sr / n, maxCode: q.maxCode))
+            out.cb.append(ColorMath.quantise(q.cOffset + q.cRange * sb, maxCode: q.maxCode))
+            out.cr.append(ColorMath.quantise(q.cOffset + q.cRange * sr, maxCode: q.maxCode))
         }
     }
     return out
@@ -234,9 +244,11 @@ func psnr(_ a: TestFrame, _ b: TestFrame) -> Double {
 
 /// Runs the real Metal chain on CVPixelBuffers.
 func runChain(_ frame: TestFrame, osType: OSType, geometry g: ChainGeometry,
-              source: ColorMath.Matrix, destination: ColorMath.Matrix) throws -> TestFrame {
+              source: ColorMath.Matrix, destination: ColorMath.Matrix,
+              sourceSiting: ColorMath.Siting = .left, destinationSiting: ColorMath.Siting = .left) throws -> TestFrame {
     let chain = try FilterChain(geometry: g, sourceFormat: osType, destinationFormat: osType,
-                                sourceMatrix: source, destinationMatrix: destination)
+                                sourceMatrix: source, destinationMatrix: destination,
+                                sourceSiting: sourceSiting, destinationSiting: destinationSiting)
     let src = makeBuffer(frame, osType: osType)
     let dst = makeBuffer(solidFrame(osType: osType, w: g.outW, h: g.outH, y: 0, cb: 0, cr: 0), osType: osType)
     try chain.process(source: src, destination: dst)
@@ -272,24 +284,101 @@ final class FilterChainGoldenTests: XCTestCase {
     func testMetalChainMatchesDoublePrecisionReferenceWithinOneCodeValue() throws {
         var worst = 0.0
         defer { print("GOLDEN worst abs diff over all cases/formats/planes: \(worst) code values") }
+        // Siting pairs (source, output): Left and Center on both sides, mixed, and TopLeft (4:2:0 only has a vertical axis).
+        let sitings: [(ColorMath.Siting, ColorMath.Siting)] = [(.left, .left), (.center, .center), (.left, .center), (.center, .left), (.topLeft, .left), (.left, .topLeft)]
         for osType in allFormats {
             let l = layoutOf(osType)
-            for (n, c) in cases.enumerated() {
+            // 4:4:4 has no siting: one pair is enough.
+            for (si, (srcSiting, dstSiting)) in (l.subX == 1 ? Array(sitings.prefix(1)) : sitings).enumerated() {
+              for (n, c) in cases.enumerated() {
                 let chroma = l.subY == 2 ? "420" : (l.subX == 2 ? "422" : "444")
                 let g = try ChainGeometry.resolve(sourceWidth: c.w, sourceHeight: c.h, crop: c.crop, size: c.size,
                                                   fit: c.fit, chroma: chroma)
-                let input = noiseFrame(osType: osType, w: c.w, h: c.h, seed: UInt64(n + 1) * 7919)
-                let got = try runChain(input, osType: osType, geometry: g, source: c.src, destination: c.dst)
-                let want = referenceChain(input, geometry: g, source: c.src, destination: c.dst)
-                let tag = "\(fourccString(osType)) \(c.name)"
+                let input = noiseFrame(osType: osType, w: c.w, h: c.h, seed: UInt64(n + 1) * 7919 + UInt64(si))
+                let got = try runChain(input, osType: osType, geometry: g, source: c.src, destination: c.dst,
+                                       sourceSiting: srcSiting, destinationSiting: dstSiting)
+                let want = referenceChain(input, geometry: g, source: c.src, destination: c.dst,
+                                          sourceSiting: srcSiting, destinationSiting: dstSiting)
+                let tag = "\(fourccString(osType)) \(c.name) \(srcSiting.cvName)->\(dstSiting.cvName)"
                 XCTAssertEqual(got.w, want.w, tag)
                 XCTAssertEqual(got.h, want.h, tag)
                 worst = max(worst, maxAbsDiff(got.y, want.y), maxAbsDiff(got.cb, want.cb), maxAbsDiff(got.cr, want.cr))
                 XCTAssertLessThanOrEqual(maxAbsDiff(got.y, want.y), 1, "Y \(tag)")
                 XCTAssertLessThanOrEqual(maxAbsDiff(got.cb, want.cb), 1, "Cb \(tag)")
                 XCTAssertLessThanOrEqual(maxAbsDiff(got.cr, want.cr), 1, "Cr \(tag)")
+              }
             }
         }
+    }
+
+    // MARK: Chroma siting witness (R4)
+
+    /// Signed centroid (continuous luma coordinate, pixel x covers x…x+1) of the red
+    /// deviation of the RECONSTRUCTED RGB, i.e. what a viewer sees after decoding the frame
+    /// with chroma at `siting` and the BT.709 matrix, minus the line-free background.
+    private func chromaLineCentroid(_ f: TestFrame, siting: ColorMath.Siting, background: Double) -> Double {
+        let q = ColorMath.Quant(bits: f.bits)
+        let cb = upsampleChroma(f, f.cb, siting: siting), cr = upsampleChroma(f, f.cr, siting: siting)
+        let row = f.h / 2
+        var sum = 0.0, moment = 0.0
+        for x in 0..<f.w {
+            let i = row * f.w + x
+            let rgb = ColorMath.yCbCrToRGB((f.y[i] - q.yOffset) / q.yRange, (cb[i] - q.cOffset) / q.cRange,
+                                           (cr[i] - q.cOffset) / q.cRange, ColorMath.bt709)
+            let dev = rgb.r - background
+            sum += dev
+            moment += dev * (Double(x) + 0.5)
+        }
+        return moment / sum
+    }
+
+    /// One 1-px-wide vertical colour line (a single chroma column) at the even luma column 2k, LEFT-sited:
+    /// the chroma line lives at luma coordinate 2k + 0.5. After a 2x upscale left->left the line must
+    /// still be at 2 * (2k + 0.5) = 4k + 1 within 0.25 px. The old centred assumption (centre->centre on both
+    /// sides, output then viewed as Left) lands 0.5 px off; both numbers are measured and printed.
+    func testLeftSitedChromaLineKeepsItsLumaPositionAfter2xUpscale() throws {
+        for osType in [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange] {
+            let l = layoutOf(osType)
+            let q = ColorMath.Quant(bits: l.bits)
+            let chroma = l.subY == 2 ? "420" : "422"
+            let w = 32, h = 16, k = 8              // luma column 2k = 16 (even); chroma column 8 of 16
+            var f = solidFrame(osType: osType, w: w, h: h, y: (q.yOffset + 0.4 * q.yRange).rounded(), cb: q.cOffset, cr: q.cOffset)
+            let lineCr = (q.cOffset + 0.4 * q.cRange).rounded()
+            for r in 0..<f.ch { f.cr[r * f.cw + k] = lineCr }
+            let g = try ChainGeometry.resolve(sourceWidth: w, sourceHeight: h, crop: nil,
+                                              size: OutputSize(width: 2 * w, height: 2 * h), fit: .stretch, chroma: chroma)
+            let background = ColorMath.yCbCrToRGB((f.y[0] - q.yOffset) / q.yRange, 0, 0, ColorMath.bt709).r
+
+            let inputPosition = chromaLineCentroid(f, siting: .left, background: background)
+            XCTAssertEqual(inputPosition, Double(2 * k) + 0.5, accuracy: 0.05, "input centroid reads as 2k + 0.5 under Left siting")
+
+            let left = try runChain(f, osType: osType, geometry: g, source: ColorMath.bt709, destination: ColorMath.bt709,
+                                    sourceSiting: .left, destinationSiting: .left)
+            let centred = try runChain(f, osType: osType, geometry: g, source: ColorMath.bt709, destination: ColorMath.bt709,
+                                       sourceSiting: .center, destinationSiting: .center)
+            // Both outputs are DECLARED Left, so they are viewed with Left siting.
+            let leftCentroid = chromaLineCentroid(left, siting: .left, background: background)
+            let centredCentroid = chromaLineCentroid(centred, siting: .left, background: background)
+            let want = 2 * inputPosition
+            let tag = "\(fourccString(osType))"
+            print("SITING \(tag): input \(inputPosition) x2 = \(want); left->left \(leftCentroid) (err \(leftCentroid - want)); old centred assumption \(centredCentroid) (err \(centredCentroid - want))")
+            XCTAssertEqual(leftCentroid, want, accuracy: 0.25, "\(tag) left->left keeps the line position")
+            XCTAssertGreaterThan(abs(centredCentroid - want), 0.25, "\(tag) the centred assumption must be visibly off")
+            XCTAssertEqual(abs(centredCentroid - want), 0.5, accuracy: 0.25, "\(tag) and by about half a pixel")
+        }
+    }
+
+    func testSitingSupportTable() {
+        XCTAssertEqual(ColorMath.Siting(cvName: kCVImageBufferChromaLocation_Left as String), .left)
+        XCTAssertEqual(ColorMath.Siting(cvName: kCVImageBufferChromaLocation_Center as String), .center)
+        XCTAssertEqual(ColorMath.Siting(cvName: kCVImageBufferChromaLocation_TopLeft as String), .topLeft)
+        for other in [kCVImageBufferChromaLocation_Top, kCVImageBufferChromaLocation_Bottom,
+                      kCVImageBufferChromaLocation_BottomLeft, kCVImageBufferChromaLocation_DV420] {
+            XCTAssertNil(ColorMath.Siting(cvName: other as String), other as String)
+        }
+        XCTAssertEqual([ColorMath.Siting.left.shiftX, ColorMath.Siting.left.shiftY], [-0.5, 0])
+        XCTAssertEqual([ColorMath.Siting.center.shiftX, ColorMath.Siting.center.shiftY], [0, 0])
+        XCTAssertEqual([ColorMath.Siting.topLeft.shiftX, ColorMath.Siting.topLeft.shiftY], [-0.5, -0.5])
     }
 
     // MARK: Pattern witnesses
@@ -539,6 +628,70 @@ final class FilterChainPipelineTests: XCTestCase {
             XCTAssertEqual(tags.matrix, AVVideoYCbCrMatrix_ITU_R_601_4, "\(codec)")
             XCTAssertEqual(tags.primaries, tags709.primaries, "\(codec)")
             XCTAssertEqual(tags.transfer, tags709.transfer, "\(codec)")
+        }
+    }
+
+    // MARK: Chroma siting (R4)
+
+    private func declaredLocation(_ u: URL) async throws -> String? {
+        let track = try await AVURLAsset(url: u).loadTracks(withMediaType: .video).first!
+        let fd = try await track.load(.formatDescriptions).first!
+        return ChromaLocationFacts(fd).declared
+    }
+
+    /// Every chain output carries the chroma-location extension in its format description
+    /// (H.264 / HEVC; measured: AVAssetWriter writes no such extension for ProRes at all, for any
+    /// attachment, so ProRes files cannot declare it and stay un-asserted here).
+    func testChainOutputsDeclareLeftChromaLocation() async throws {
+        let source = try await makeSource(frames: 3)
+        for codec in [OutputCodec.h264, .hevc] {
+            let out = url("loc-\(codec.rawValue).mov")
+            _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: codec, size: OutputSize(width: 80, height: 48)),
+                                           destination: out)
+            let declared = try await declaredLocation(out)
+            XCTAssertEqual(declared, kCVImageBufferChromaLocation_Left as String, "\(codec)")
+        }
+        // A Center-declared source resampled by the chain is DELIVERED and DECLARED as Left.
+        let centred = try await makeSource("centre.mov", frames: 3) { $0.codec = "avc1"; $0.chromaLocation = "Center" }
+        let declaredCentre = try await declaredLocation(centred)
+        XCTAssertEqual(declaredCentre, "Center", "fixture: the source really declares Center")
+        let out = url("from-centre.mov")
+        _ = try await Pipeline.convert(url: centred, recipe: Recipe(container: .mov, codec: .h264, size: OutputSize(width: 80, height: 48)),
+                                       destination: out)
+        let declaredOut = try await declaredLocation(out)
+        XCTAssertEqual(declaredOut, kCVImageBufferChromaLocation_Left as String)
+    }
+
+    func testProbeReportsDeclaredAndAssumedChromaLocation() async throws {
+        let declared = try await makeSource("declared.mov", frames: 3) { $0.codec = "avc1"; $0.chromaLocation = "Center" }
+        let report = try await Probe.probe(declared)
+        XCTAssertEqual(report.chromaLocation, "Center")
+        XCTAssertFalse(report.chromaLocationAssumed)
+        // ProRes files carry no chroma-location extension: the Left default is recorded as ASSUMED.
+        let prores = try await makeSource("prores.mov", frames: 3)
+        let assumed = try await Probe.probe(prores)
+        XCTAssertEqual(assumed.chromaLocation, "Left")
+        XCTAssertTrue(assumed.chromaLocationAssumed)
+    }
+
+    func testUnsupportedDeclaredChromaLocationIsRefusedBeforeAnyFileExists() async throws {
+        for location in ["Top", "Bottom", "BottomLeft"] {
+            let source = try await makeSource("loc-\(location).mov", frames: 3) { $0.codec = "avc1"; $0.chromaLocation = location }
+            let declared = try await declaredLocation(source)
+            XCTAssertEqual(declared, location, "fixture: the source really declares \(location)")
+            let before = listing(dir)
+            do {
+                _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264, size: OutputSize(width: 80, height: 48)),
+                                               destination: url("out.mov"))
+                XCTFail("\(location): expected a refusal")
+            } catch {
+                XCTAssertEqual(error as? PipelineError, .unsupportedChromaLocation(location))
+            }
+            XCTAssertEqual(listing(dir), before, "\(location): directory must be unchanged")
+            // The bypass path does not resample chroma: the same source converts untouched.
+            let bypass = url("bypass-\(location).mov")
+            _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264), destination: bypass)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: bypass.path))
         }
     }
 

@@ -2,7 +2,7 @@ import Foundation
 import CoreVideo
 
 /// The ONE source of the E2 filter-chain math: matrix coefficients, video-range
-/// quantisation, the Lanczos-3 kernel and its tap enumeration. The Metal source
+/// quantisation, chroma siting, the Lanczos-3 kernel and its tap enumeration. The Metal source
 /// (`metalSource`) is generated from these values and the test reference uses
 /// these same functions, so the GPU code and the golden cannot drift apart on
 /// a constant.
@@ -91,6 +91,53 @@ enum ColorMath {
         return (lo, weights)
     }
 
+    // MARK: Chroma siting
+
+    /// Where a subsampled chroma sample sits inside its luma footprint.
+    /// `center`: halfway between the footprint's luma samples (both axes).
+    /// `left`: horizontally co-sited with the left luma column, vertically centred
+    /// (MPEG-2 / H.264 / HEVC 4:2:0 default, and ProRes 4:2:2).
+    /// `topLeft`: co-sited with the top-left luma sample (both axes).
+    /// Every other `kCVImageBufferChromaLocation_*` value is unsupported.
+    enum Siting: String, Equatable, CaseIterable {
+        case left = "Left"
+        case center = "Center"
+        case topLeft = "TopLeft"
+
+        /// The CoreVideo chroma-location string (`kCVImageBufferChromaLocation_*`).
+        var cvName: String { rawValue }
+
+        init?(cvName: String) {
+            if cvName == (kCVImageBufferChromaLocation_Left as String) { self = .left }
+            else if cvName == (kCVImageBufferChromaLocation_Center as String) { self = .center }
+            else if cvName == (kCVImageBufferChromaLocation_TopLeft as String) { self = .topLeft }
+            else { return nil }
+        }
+
+        /// Chroma sample position minus the centred position, in LUMA pixels, on a
+        /// subsampled axis (a 4:4:4 axis has no siting).
+        var shiftX: Double { self == .center ? 0 : -0.5 }
+        var shiftY: Double { self == .topLeft ? -0.5 : 0 }
+        /// A co-sited axis is reconstructed/filtered around a luma sample, a centred one around a pair.
+        var cositedX: Bool { shiftX != 0 }
+        var cositedY: Bool { shiftY != 0 }
+    }
+
+    /// Siting of every produced buffer: Left for 4:2:0 and 4:2:2, none for 4:4:4.
+    static let outputSiting = Siting.left
+
+    /// Chroma downsample taps along one 2:1 axis (luma pixels, relative to the first
+    /// luma pixel `2i` of chroma sample `i`): centred = box over the pair, co-sited =
+    /// [1 2 1]/4 around the co-sited luma sample. Reads are clamped by the caller.
+    static func downsampleTaps(cosited: Bool) -> (first: Int, weights: [Double]) {
+        cosited ? (-1, [0.25, 0.5, 0.25]) : (0, [0.5, 0.5])
+    }
+
+    /// Origin (in chroma-pixel units) of the chroma→luma resample on a 2:1 axis:
+    /// chroma sample i sits at luma 2i + 1 + shift, so luma centre X+0.5 maps to
+    /// chroma coordinate (X + 0.5 - shift) / 2 = origin + (X + 0.5) * 0.5.
+    static func upsampleOrigin(shift: Double) -> Double { -shift / 2 }
+
     // MARK: Metal source (generated from the values above)
 
     static var metalSource: String {
@@ -100,6 +147,10 @@ enum ColorMath {
 
         constant float PI_F = \(Float.pi)f;
         constant float LANCZOS_A = \(Float(lanczosA))f;
+        constant int DS_CENTRE_FIRST = \(downsampleTaps(cosited: false).first);
+        constant float DS_CENTRE_W[2] = {\(downsampleTaps(cosited: false).weights.map { "\(Float($0))f" }.joined(separator: ", "))};
+        constant int DS_COSITED_FIRST = \(downsampleTaps(cosited: true).first);
+        constant float DS_COSITED_W[3] = {\(downsampleTaps(cosited: true).weights.map { "\(Float($0))f" }.joined(separator: ", "))};
 
         inline float lanczos3(float xIn) {
             float x = fabs(xIn);
@@ -116,6 +167,7 @@ enum ColorMath {
             float readMul, readDiv;
             float yOff, yRng, cOff, cRng;
             float kr, kb;
+            float shiftX, shiftY;
         };
 
         struct ResampleParams {
@@ -129,13 +181,14 @@ enum ColorMath {
             float yOff, yRng, cOff, cRng, maxCode;
             float writeMul, writeDiv;
             float kr, kb;
+            uint cositedX, cositedY;
         };
 
         inline float readCode(float u, constant DecodeParams& p) {
             return rint(u * p.readMul) / p.readDiv;
         }
 
-        // Pass 1: crop + chroma upsample (Lanczos-3, chroma centred in its footprint)
+        // Pass 1: crop + chroma upsample (Lanczos-3, chroma at the declared siting)
         // + source-matrix conversion to R'G'B' float.
         kernel void qme_decode(texture2d<float, access::read> yTex [[texture(0)]],
                                texture2d<float, access::read> cTex [[texture(1)]],
@@ -152,12 +205,12 @@ enum ColorMath {
             int loX = X, hiX = X, loY = Y, hiY = Y;
             wx[0] = 1.0f; wy[0] = 1.0f;
             if (p.subX == 2) {
-                float c = (float(X) + 0.5f) / 2.0f;
+                float c = (float(X) + 0.5f - p.shiftX) / 2.0f;
                 loX = int(ceil(c - LANCZOS_A - 0.5f)); hiX = int(floor(c + LANCZOS_A - 0.5f));
                 for (int j = loX; j <= hiX; ++j) { wx[j - loX] = lanczos3(float(j) + 0.5f - c); }
             }
             if (p.subY == 2) {
-                float c = (float(Y) + 0.5f) / 2.0f;
+                float c = (float(Y) + 0.5f - p.shiftY) / 2.0f;
                 loY = int(ceil(c - LANCZOS_A - 0.5f)); hiY = int(floor(c + LANCZOS_A - 0.5f));
                 for (int j = loY; j <= hiY; ++j) { wy[j - loY] = lanczos3(float(j) + 0.5f - c); }
             }
@@ -250,21 +303,31 @@ enum ColorMath {
             yOut.write(float4(code * p.writeMul / p.writeDiv, 0.0f, 0.0f, 1.0f), gid);
         }
 
-        // Chroma downsampling: box average over the subX x subY luma footprint
-        // (chroma centred in its footprint, matching the decode side).
+        inline int dsFirst(uint sub, uint cosited) { return sub == 1 ? 0 : (cosited != 0 ? DS_COSITED_FIRST : DS_CENTRE_FIRST); }
+        inline int dsCount(uint sub, uint cosited) { return sub == 1 ? 1 : (cosited != 0 ? 3 : 2); }
+        inline float dsWeight(uint sub, uint cosited, int i) {
+            return sub == 1 ? 1.0f : (cosited != 0 ? DS_COSITED_W[i] : DS_CENTRE_W[i]);
+        }
+
+        // Chroma downsampling at the output siting: box average over the pair
+        // (centred) or [1 2 1]/4 around the co-sited luma sample; reads clamp to the frame.
         kernel void qme_encode_c(texture2d<float, access::read> content [[texture(0)]],
                                  texture2d<float, access::write> cOut [[texture(1)]],
                                  constant EncodeParams& p [[buffer(0)]],
                                  uint2 gid [[thread_position_in_grid]]) {
             if (gid.x >= p.chromaW || gid.y >= p.chromaH) { return; }
             float2 acc = float2(0.0f);
-            for (uint dy = 0; dy < p.subY; ++dy) {
-                for (uint dx = 0; dx < p.subX; ++dx) {
-                    float3 v = ycc(content, int(gid.x * p.subX + dx), int(gid.y * p.subY + dy), p);
-                    acc += v.yz;
+            int fx = dsFirst(p.subX, p.cositedX), nx = dsCount(p.subX, p.cositedX);
+            int fy = dsFirst(p.subY, p.cositedY), ny = dsCount(p.subY, p.cositedY);
+            for (int iy = 0; iy < ny; ++iy) {
+                int yy = clamp(int(gid.y * p.subY) + fy + iy, 0, int(p.outH) - 1);
+                float wy = dsWeight(p.subY, p.cositedY, iy);
+                for (int ix = 0; ix < nx; ++ix) {
+                    int xx = clamp(int(gid.x * p.subX) + fx + ix, 0, int(p.outW) - 1);
+                    float3 v = ycc(content, xx, yy, p);
+                    acc += wy * dsWeight(p.subX, p.cositedX, ix) * v.yz;
                 }
             }
-            acc /= float(p.subX * p.subY);
             float cb = clamp(floor(p.cOff + p.cRng * acc.x + 0.5f), 0.0f, p.maxCode);
             float cr = clamp(floor(p.cOff + p.cRng * acc.y + 0.5f), 0.0f, p.maxCode);
             cOut.write(float4(cb * p.writeMul / p.writeDiv, cr * p.writeMul / p.writeDiv, 0.0f, 1.0f), gid);

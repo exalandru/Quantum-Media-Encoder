@@ -21,6 +21,8 @@ struct ClipSpec {
     var tags: (primaries: String?, transfer: String?, matrix: String?)? = nil
     var audio: AudioKind? = nil
     var optimizeForNetwork = false
+    /// `kCVImageBufferChromaLocation_*` attached to every source frame (the encoder may write it into the file).
+    var chromaLocation: String? = nil
 }
 
 let tags709 = (primaries: AVVideoColorPrimaries_ITU_R_709_2,
@@ -40,6 +42,10 @@ private func makeVideoSample(index: Int, spec: ClipSpec) throws -> CMSampleBuffe
         memset(base, Int32((index * 7) % 256), CVPixelBufferGetBytesPerRow(pb) * spec.height)
     }
     CVPixelBufferUnlockBaseAddress(pb, [])
+    if let loc = spec.chromaLocation {
+        CVBufferSetAttachment(pb, kCVImageBufferChromaLocationTopFieldKey, loc as CFString, .shouldPropagate)
+        CVBufferSetAttachment(pb, kCVImageBufferChromaLocationBottomFieldKey, loc as CFString, .shouldPropagate)
+    }
     var fd: CMFormatDescription?
     CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fd)
     guard let fd else { throw FixtureError(message: "format description") }

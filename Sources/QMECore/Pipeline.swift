@@ -40,6 +40,9 @@ public enum PipelineError: Error, Equatable {
     case colorConversionUnsupported(field: String)
     /// Metal / texture-cache interop could not run the chain.
     case filterChainUnavailable(String)
+    /// The source declares a chroma location the chain cannot resample from
+    /// (supported: Left, Center, TopLeft).
+    case unsupportedChromaLocation(String)
 }
 
 extension PipelineError: LocalizedError {
@@ -68,6 +71,7 @@ extension PipelineError: LocalizedError {
         case .invalidGeometry(let m): return "Invalid crop/size: \(m)"
         case .colorConversionUnsupported(let f): return "The source declares its color \(f) and the recipe asks for a different one. Converting \(f) is not supported (only the matrix is converted); a bare retag would ship wrong colours."
         case .filterChainUnavailable(let m): return "The Metal filter chain cannot run: \(m)"
+        case .unsupportedChromaLocation(let l): return "The source declares chroma location \(l); resampling chroma from it is not supported (Left, Center and TopLeft only)."
         }
     }
 }
@@ -261,6 +265,10 @@ public enum Pipeline {
         let wantsGeometry = recipe.crop != nil || recipe.size != nil
         var chain: FilterChain?
         var geometry: ChainGeometry?
+        // Chroma siting of the source (declared, else Left) and of every produced buffer.
+        let sourceLocation = ChromaLocationFacts(sourceFormat)
+        let subsampled = candidate.chroma != "444"
+        var outputChromaLocation: String?
         if wantsGeometry || matrixConversion {
             let resolved = try ChainGeometry.resolve(
                 sourceWidth: Int(sourceFormat.videoDimensions.width), sourceHeight: Int(sourceFormat.videoDimensions.height),
@@ -272,9 +280,19 @@ public enum Pipeline {
                       let src = ColorMath.matrix(tag: sourceTags.matrix ?? expected.matrix) else {
                     throw PipelineError.colorConversionUnsupported(field: "matrix")
                 }
+                // Typed refusal before any file exists (the bypass path never resamples chroma).
+                var sourceSiting = ColorMath.Siting.left
+                if let declared = sourceLocation.declared {
+                    guard let parsed = ColorMath.Siting(cvName: declared) else {
+                        throw PipelineError.unsupportedChromaLocation(declared)
+                    }
+                    sourceSiting = parsed
+                }
                 chain = try FilterChain(geometry: resolved, sourceFormat: candidate.osType,
-                                        destinationFormat: candidate.osType, sourceMatrix: src, destinationMatrix: dst)
+                                        destinationFormat: candidate.osType, sourceMatrix: src, destinationMatrix: dst,
+                                        sourceSiting: sourceSiting, destinationSiting: ColorMath.outputSiting)
                 geometry = resolved
+                if subsampled { outputChromaLocation = ColorMath.outputSiting.cvName }
             }
         }
 
@@ -338,7 +356,7 @@ public enum Pipeline {
                     kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
                     kCVPixelBufferMetalCompatibilityKey as String: true,
                 ])
-            stage = ChainStage(chain: chain, adaptor: adaptor, tags: (p, t, m))
+            stage = ChainStage(chain: chain, adaptor: adaptor, tags: (p, t, m), chromaLocation: outputChromaLocation)
         }
 
         // Passthrough is decided by the writer, not by a hard-coded list.

@@ -15,11 +15,11 @@ import CoreMedia
 //                   (letterbox) R'G'B' = 0, i.e. exact video-range black
 //   5. encode C   — output-matrix chroma, box average over the subsampled footprint
 //
-// Chroma siting: chroma is treated as CENTRED in its subsampled footprint, on both
-// the decode and the encode side. The box average of the encode side is centred by
-// construction, and using the same siting for the read makes a no-op conversion an
-// identity (no half-pixel chroma drift). The decoders' own "left" siting is a
-// constant offset shared by input and output, so it is neither added nor removed.
+// Chroma siting (R4): the decode side reads chroma at the SOURCE siting and the encode
+// side writes it at the OUTPUT siting (ColorMath.Siting: Left, Center, TopLeft). A
+// co-sited axis is upsampled with Lanczos-3 around the luma sample and downsampled with
+// [1 2 1]/4; a centred axis with the half-pixel-shifted Lanczos-3 and a pair box average.
+// Source Left → output Left therefore keeps a chroma feature at the same luma position.
 
 /// Output frame layout resolved from crop / size / fit.
 struct ChainGeometry: Equatable {
@@ -119,6 +119,7 @@ private struct DecodeParams {
     var readMul: Float, readDiv: Float
     var yOff: Float, yRng: Float, cOff: Float, cRng: Float
     var kr: Float, kb: Float
+    var shiftX: Float, shiftY: Float
 }
 
 private struct ResampleParams {
@@ -132,6 +133,7 @@ private struct EncodeParams {
     var yOff: Float, yRng: Float, cOff: Float, cRng: Float, maxCode: Float
     var writeMul: Float, writeDiv: Float
     var kr: Float, kb: Float
+    var cositedX: UInt32, cositedY: UInt32
 }
 
 /// One chain instance per conversion. `process` is synchronous (one command
@@ -140,6 +142,8 @@ final class FilterChain: @unchecked Sendable {
     let geometry: ChainGeometry
     let sourceLayout: ChainBufferLayout
     let destinationLayout: ChainBufferLayout
+    let sourceSiting: ColorMath.Siting
+    let destinationSiting: ColorMath.Siting
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -158,7 +162,9 @@ final class FilterChain: @unchecked Sendable {
     private let encode: EncodeParams
 
     init(geometry: ChainGeometry, sourceFormat: OSType, destinationFormat: OSType,
-         sourceMatrix: ColorMath.Matrix, destinationMatrix: ColorMath.Matrix) throws {
+         sourceMatrix: ColorMath.Matrix, destinationMatrix: ColorMath.Matrix,
+         sourceSiting: ColorMath.Siting = .left,
+         destinationSiting: ColorMath.Siting = ColorMath.outputSiting) throws {
         guard let sl = ChainBufferLayout.of(sourceFormat), let dl = ChainBufferLayout.of(destinationFormat) else {
             throw PipelineError.filterChainUnavailable("pixel format \(fourccString(sourceFormat))/\(fourccString(destinationFormat)) is not supported by the Metal chain")
         }
@@ -189,6 +195,8 @@ final class FilterChain: @unchecked Sendable {
         self.geometry = geometry
         self.sourceLayout = sl
         self.destinationLayout = dl
+        self.sourceSiting = sourceSiting
+        self.destinationSiting = destinationSiting
         self.device = device
         self.queue = queue
         self.cache = cache
@@ -220,7 +228,8 @@ final class FilterChain: @unchecked Sendable {
             chromaW: UInt32(geometry.srcW / sl.subX), chromaH: UInt32(geometry.srcH / sl.subY),
             readMul: sl.bits == 8 ? 255 : 65535, readDiv: sl.bits == 8 ? 1 : 64,
             yOff: Float(sq.yOffset), yRng: Float(sq.yRange), cOff: Float(sq.cOffset), cRng: Float(sq.cRange),
-            kr: Float(sourceMatrix.kr), kb: Float(sourceMatrix.kb))
+            kr: Float(sourceMatrix.kr), kb: Float(sourceMatrix.kb),
+            shiftX: Float(sourceSiting.shiftX), shiftY: Float(sourceSiting.shiftY))
         resampleH = ResampleParams(srcLen: UInt32(geometry.cropW), dstLen: UInt32(geometry.contentW),
                                    origin: Float(geometry.winX), scale: Float(geometry.winW / Double(geometry.contentW)))
         resampleV = ResampleParams(srcLen: UInt32(geometry.cropH), dstLen: UInt32(geometry.contentH),
@@ -234,7 +243,8 @@ final class FilterChain: @unchecked Sendable {
             yOff: Float(dq.yOffset), yRng: Float(dq.yRange), cOff: Float(dq.cOffset), cRng: Float(dq.cRange),
             maxCode: Float(dq.maxCode),
             writeMul: dl.bits == 8 ? 1 : 64, writeDiv: dl.bits == 8 ? 255 : 65535,
-            kr: Float(destinationMatrix.kr), kb: Float(destinationMatrix.kb))
+            kr: Float(destinationMatrix.kr), kb: Float(destinationMatrix.kb),
+            cositedX: destinationSiting.cositedX ? 1 : 0, cositedY: destinationSiting.cositedY ? 1 : 0)
     }
 
     /// Wraps one plane of an IOSurface-backed buffer as a Metal texture (no copy).
@@ -319,11 +329,13 @@ final class ChainStage: @unchecked Sendable {
     private let chain: FilterChain
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let tags: (primaries: String, transfer: String, matrix: String)
+    private let chromaLocation: String?
     private var formatDescription: CMVideoFormatDescription?
 
     init(chain: FilterChain, adaptor: AVAssetWriterInputPixelBufferAdaptor,
-         tags: (primaries: String, transfer: String, matrix: String)) {
+         tags: (primaries: String, transfer: String, matrix: String), chromaLocation: String?) {
         self.chain = chain
+        self.chromaLocation = chromaLocation
         self.adaptor = adaptor
         self.tags = tags
     }
@@ -343,6 +355,10 @@ final class ChainStage: @unchecked Sendable {
         CVBufferSetAttachment(dest, kCVImageBufferColorPrimariesKey, tags.primaries as CFString, .shouldPropagate)
         CVBufferSetAttachment(dest, kCVImageBufferTransferFunctionKey, tags.transfer as CFString, .shouldPropagate)
         CVBufferSetAttachment(dest, kCVImageBufferYCbCrMatrixKey, tags.matrix as CFString, .shouldPropagate)
+        if let chromaLocation {
+            CVBufferSetAttachment(dest, kCVImageBufferChromaLocationTopFieldKey, chromaLocation as CFString, .shouldPropagate)
+            CVBufferSetAttachment(dest, kCVImageBufferChromaLocationBottomFieldKey, chromaLocation as CFString, .shouldPropagate)
+        }
 
         if formatDescription == nil {
             var fd: CMVideoFormatDescription?

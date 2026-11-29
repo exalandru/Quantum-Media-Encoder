@@ -35,13 +35,20 @@ public struct ProbeReport: Codable, Sendable {
     /// Fields that rule 3 would assume (BT.709) with an empty recipe: source
     /// tag missing AND video height >= 720. Computed, never stored by callers.
     public var assumedColorFields: [String]
+    /// Chroma location of the source: the declared `kCVImageBufferChromaLocation_*`
+    /// value, or "Left" (the 4:2:0 / 4:2:2 industry default, never Center) when
+    /// nothing is declared, or "None" for 4:4:4 (no siting).
+    public var chromaLocation: String
+    /// True when `chromaLocation` is the default above, not read from the file.
+    public var chromaLocationAssumed: Bool
 
     public init(url: String, container: String, supported: Bool, duration: Double, videoStart: Double,
                 videoCodec: String, videoCodecName: String, width: Int, height: Int,
                 fps: Double?, isVFR: Bool, frameCount: Int?,
                 primaries: String?, transfer: String?, matrix: String?, range: String,
                 audioFormat: String?, audioChannels: Int?, audioSampleRate: Double?, audioBitrate: Int?,
-                warnings: [String], assumedColorFields: [String] = []) {
+                warnings: [String], assumedColorFields: [String] = [],
+                chromaLocation: String = "Left", chromaLocationAssumed: Bool = true) {
         self.url = url
         self.container = container
         self.supported = supported
@@ -64,6 +71,8 @@ public struct ProbeReport: Codable, Sendable {
         self.audioBitrate = audioBitrate
         self.warnings = warnings
         self.assumedColorFields = assumedColorFields
+        self.chromaLocation = chromaLocation
+        self.chromaLocationAssumed = chromaLocationAssumed
     }
 }
 
@@ -191,6 +200,11 @@ public enum Probe {
             if tags.matrix == nil { assumedFields.append("matrix") }
         }
 
+        let location = ChromaLocationFacts(format).resolved
+        let is444 = EncodedVideoFacts(format).chroma == "444"
+        let chromaLocation = is444 ? "None" : location.name
+        let chromaLocationAssumed = is444 ? false : location.assumed
+
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
         var audioFormat: String? = nil
         var audioChannels: Int? = nil
@@ -239,7 +253,9 @@ public enum Probe {
             audioSampleRate: audioSampleRate,
             audioBitrate: audioBitrate,
             warnings: warnings,
-            assumedColorFields: assumedFields
+            assumedColorFields: assumedFields,
+            chromaLocation: chromaLocation,
+            chromaLocationAssumed: chromaLocationAssumed
         )
     }
 }
