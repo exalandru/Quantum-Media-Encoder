@@ -110,9 +110,9 @@ enum FileCollector {
 struct ThumbnailImage: @unchecked Sendable { let cgImage: CGImage }
 
 enum Thumbnails {
-    /// One real frame, ~10% into the file. Runs off the main actor.
+    /// One real frame, ~10% into the file, sized for the card (`Theme.thumbW` pt × backing scale). Runs off the main actor.
     @concurrent
-    static func make(url: URL, duration: Double?) async -> ThumbnailImage? {
+    static func make(url: URL, duration: Double?, scale: CGFloat) async -> ThumbnailImage? {
         let asset = AVURLAsset(url: url)
         let total: Double
         if let duration, duration > 0 { total = duration }
@@ -120,7 +120,8 @@ enum Thumbnails {
         else { total = 0 }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 960, height: 960)
+        let side = Theme.thumbW * scale
+        generator.maximumSize = CGSize(width: side, height: side)
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
         let time = CMTime(seconds: total * 0.1, preferredTimescale: 600)

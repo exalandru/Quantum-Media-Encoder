@@ -45,7 +45,7 @@ struct StatusBarView: View {
     private var summary: String {
         if model.jobs.isEmpty { return "Ready · no jobs" }
         var parts = ["\(model.jobs.count) job\(model.jobs.count == 1 ? "" : "s")"]
-        for (state, word) in [(JobState.running, "running"), (.waiting, "waiting"), (.probing, "probing"),
+        for (state, word) in [(JobState.running, "running"), (.waiting, "waiting"), (.probing, "probing"), (.queued, "queued for probe"),
                               (.done, "done"), (.failed, "failed"), (.refused, "refused")] {
             let n = model.count(state)
             if n > 0 { parts.append("\(n) \(word)") }

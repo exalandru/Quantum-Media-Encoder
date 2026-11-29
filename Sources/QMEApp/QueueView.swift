@@ -10,8 +10,8 @@ struct QueueView: View {
         VStack(spacing: 0) {
             header
             ScrollView {
-                VStack(spacing: Theme.s3) {
-                    let r = group([.running]), w = group([.waiting, .probing]), f = group([.done, .failed, .refused])
+                LazyVStack(spacing: Theme.s3) {
+                    let r = group([.running]), w = group([.waiting, .probing, .queued]), f = group([.done, .failed, .refused])
                     section("Running", r, showCount: false, first: true)
                     section("Waiting", w, showCount: true, first: r.isEmpty)
                     section("Finished", f, showCount: false, first: r.isEmpty && w.isEmpty)
@@ -40,7 +40,7 @@ struct QueueView: View {
 
     private var summary: String? {
         var parts: [String] = []
-        let r = model.count(.running), w = model.count(.waiting) + model.count(.probing)
+        let r = model.count(.running), w = model.count(.waiting) + model.count(.probing) + model.count(.queued)
         if r > 0 {
             parts.append("\(r) running")
             if let left = model.running?.secondsLeft { parts.append("\(Fmt.left(left)) left") }

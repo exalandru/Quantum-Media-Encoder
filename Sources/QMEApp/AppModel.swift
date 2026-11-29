@@ -12,7 +12,7 @@ enum QueueFilter: String, CaseIterable, Identifiable {
 /// Observable app state: the single source of truth for the UI. Engine calls never run on the main actor.
 @MainActor
 @Observable
-final class AppModel {
+final class AppModel: ProbeSink {
     static let shared = AppModel()
 
     var jobs: [Job] = []
@@ -23,6 +23,7 @@ final class AppModel {
     var newFilesPresetID = Preset.default.id
     private var anchor: UUID?
     private var runningTask: Task<Void, Never>?
+    @ObservationIgnored private lazy var probeScheduler = ProbeScheduler(sink: self)
 
     init() {
         // Capture/QA aid: `--start-queue` starts the queue as soon as files arrive.
@@ -36,7 +37,7 @@ final class AppModel {
     func matches(_ job: Job, _ f: QueueFilter) -> Bool {
         switch f {
         case .all: true
-        case .active: job.state == .probing || job.state == .waiting || job.state == .running
+        case .active: job.state == .queued || job.state == .probing || job.state == .waiting || job.state == .running
         case .done: job.state == .done
         case .failed: job.state == .failed || job.state == .refused
         }
@@ -76,7 +77,7 @@ final class AppModel {
     func add(_ urls: [URL]) {
         Task {
             let files = await FileCollector.expand(urls)
-            for url in files { enqueue(url) }
+            enqueue(files)
         }
     }
 
@@ -97,28 +98,48 @@ final class AppModel {
         }
     }
 
-    private func enqueue(_ url: URL) {
-        let job = Job(url: url, preset: newFilesPreset)
-        jobs.append(job)
-        if selection.isEmpty { selection = [job.id]; anchor = job.id }
-        Task {
-            do {
-                let report = try await Pipeline.probe(url)
+    /// Appends one card per file at once and hands the files to the app-wide scheduler (FIFO, bounded).
+    /// No per-file task is ever created here.
+    private func enqueue(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let preset = newFilesPreset
+        let newJobs = urls.map { Job(url: $0, preset: preset) }
+        jobs.append(contentsOf: newJobs)
+        if selection.isEmpty, let first = newJobs.first { selection = [first.id]; anchor = first.id }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let items = newJobs.map { ProbeScheduler.Item(id: $0.id, url: $0.url) }
+        let scheduler = probeScheduler
+        Task { await scheduler.enqueue(items, thumbnailScale: scale) }
+    }
+
+    // MARK: Probe results (called by the scheduler on the main actor)
+
+    func probeStarted(_ id: UUID) {
+        if let job = job(id), job.state == .queued { job.state = .probing }
+    }
+
+    func probeFinished(_ id: UUID, _ result: Result<ProbeReport, any Error>) {
+        if let job = job(id) {
+            switch result {
+            case .success(let report):
                 job.report = report
                 if report.supported { job.state = .waiting } else {
                     job.state = .refused
                     job.reason = Plain.refusal(report)
                 }
-            } catch {
+            case .failure(let error):
                 job.state = .refused
                 job.reason = Plain.probeFailure(error)
             }
-            pump()
-            if let img = await Thumbnails.make(url: url, duration: job.report?.duration) {
-                job.thumbnail = NSImage(cgImage: img.cgImage, size: .zero)
-            }
         }
+        pump()
     }
+
+    func thumbnailReady(_ id: UUID, _ image: ThumbnailImage) {
+        job(id)?.thumbnail = NSImage(cgImage: image.cgImage, size: .zero)
+    }
+
+    private func job(_ id: UUID) -> Job? { jobs.first { $0.id == id } }
 
     // MARK: Selection
 
@@ -147,7 +168,7 @@ final class AppModel {
         guard queueRunning, running == nil else { return }
         if let next = jobs.first(where: { $0.state == .waiting }) {
             start(next)
-        } else if !jobs.contains(where: { $0.state == .probing }) {
+        } else if !jobs.contains(where: { $0.state == .probing || $0.state == .queued }) {
             queueRunning = false
         }
     }
@@ -211,6 +232,10 @@ final class AppModel {
 
     func remove(_ job: Job) {
         guard job.state != .running else { return }
+        if job.state == .queued {
+            let scheduler = probeScheduler, id = job.id
+            Task { await scheduler.cancel(id) }
+        }
         jobs.removeAll { $0.id == job.id }
         selection.remove(job.id)
     }

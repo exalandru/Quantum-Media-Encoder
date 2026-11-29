@@ -54,6 +54,7 @@ struct JobCard: View {
 
     @ViewBuilder private var stateTag: some View {
         switch job.state {
+        case .queued: Tag(text: "Waiting for probe")
         case .probing: Tag(text: "Probing", spinner: true)
         case .waiting: Tag(text: "Waiting")
         case .running: Tag(text: "Encoding", style: .acc, spinner: true)
@@ -69,7 +70,7 @@ struct JobCard: View {
             case .running:
                 // The engine has no pause: Cancel only.
                 IconButton(symbol: "xmark", kind: .row, danger: true, help: "Cancel") { model.cancel(job) }
-            case .probing, .waiting, .refused:
+            case .queued, .probing, .waiting, .refused:
                 IconButton(symbol: "xmark", kind: .row, danger: true, help: "Remove") { model.remove(job) }
             case .failed:
                 IconButton(symbol: "doc.text.magnifyingglass", kind: .row, help: "Diagnostics — Coming soon", enabled: false) {}
@@ -124,7 +125,7 @@ struct JobCard: View {
             if let left = job.secondsLeft { t.append(Tag(text: "\(Fmt.left(left)) left", mono: true)) }
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
             return t
-        case .waiting, .probing:
+        case .waiting, .probing, .queued:
             var t = [Tag(text: job.destinationLabel, mono: true, truncate: true)]
             if !job.assumedColorFields.isEmpty { t.append(Self.assumedTag) }
             return t

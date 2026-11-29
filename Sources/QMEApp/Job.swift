@@ -2,7 +2,7 @@ import SwiftUI
 import QMECore
 
 enum JobState: Equatable {
-    case probing, waiting, running, done, failed, refused
+    case queued, probing, waiting, running, done, failed, refused
     var isFinished: Bool { self == .done || self == .failed || self == .refused }
 }
 
@@ -11,7 +11,7 @@ enum JobState: Equatable {
 final class Job: Identifiable {
     let id = UUID()
     let url: URL
-    var state: JobState = .probing
+    var state: JobState = .queued
     var report: ProbeReport?
     var presetID: String
     var settings: JobSettings
@@ -36,7 +36,7 @@ final class Job: Identifiable {
 
     var preset: Preset { Preset.find(presetID) }
     var isModified: Bool { settings != preset.settings }
-    var isEditable: Bool { state == .waiting || state == .probing }
+    var isEditable: Bool { state == .waiting || state == .probing || state == .queued }
     var name: String { url.lastPathComponent }
     var durationSeconds: Double? { report?.duration }
 
