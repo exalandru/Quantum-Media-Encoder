@@ -102,11 +102,10 @@ private func runBlocking<T: Sendable>(_ body: @escaping @Sendable () throws -> T
     }
 }
 
-/// AVAsset/AVAssetTrack are not Sendable, but here they are only read inside
-/// the single closure passed to `runBlocking` (never concurrently, never
-/// after the closure returns), so boxing them is safe.
+/// AVAssetTrack is not Sendable, but here it is only read inside the single
+/// closure passed to `runBlocking` (never concurrently, never after the
+/// closure returns), so boxing it is safe.
 private struct ProbeInputs: @unchecked Sendable {
-    let asset: AVURLAsset
     let track: AVAssetTrack
 }
 
@@ -121,58 +120,58 @@ func contentStart(of track: AVAssetTrack) async throws -> CMTime {
     return try await track.load(.timeRange).start
 }
 
-/// Sample-duration scan over the first N samples: equal durations = CFR,
-/// anything else = VFR. Honest and cheap (never scans the whole file).
-private func isVFR(asset: AVURLAsset, track: AVAssetTrack) throws -> Bool {
-    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-    let reader = try AVAssetReader(asset: asset)
-    reader.add(output)
-    guard reader.startReading() else {
-        throw ProbeError.unreadableAsset("reader failed to start: \(reader.error?.localizedDescription ?? "unknown")")
-    }
-    var durations: Set<Double> = []
-    var scanned = 0
-    while scanned < 32 {
-        guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
-        // Marker-only buffers carry no media — not frames.
-        if CMSampleBufferGetNumSamples(sampleBuffer) == 0 { continue }
-        durations.insert(CMTimeGetSeconds(CMSampleBufferGetDuration(sampleBuffer)))
-        scanned += 1
-    }
-    reader.cancelReading()
-    return durations.count > 1
+/// Result of the presentation-order sample-cursor walk: the exact count of
+/// presented frames and whether the source is VFR.
+struct PresentedSamples {
+    /// Exact count of presented samples (see `presentedSamples` for the rule).
+    var frameCount: Int
+    /// True when the PTS deltas between consecutive PRESENTED samples are not
+    /// all equal (exact CMTime compare, not Double seconds). The last presented
+    /// sample has no successor, so it is ignored for this decision — it only
+    /// contributes to the count. With 0–1 presented samples the deltas are
+    /// vacuously equal, so isVFR is false.
+    var isVFR: Bool
 }
 
-/// Exact video sample count without decoding or reading media data: the
-/// sample cursor walks the track's samples in PRESENTATION order, and a
-/// sample is counted when its presentation interval [pts, pts+duration)
-/// overlaps the source (media) time range of at least one non-empty edit
-/// segment — exactly the samples AVAssetReader presents. Half-open
-/// comparison (exact CMTime, no Double seconds): `pts < segEnd &&
-/// pts+duration > segStart`. A track without segments counts every sample.
-func videoSampleCount(of track: AVAssetTrack, segments: [AVAssetTrackSegment]) -> Int? {
+/// One presentation-order sample-cursor walk over the whole presented timeline,
+/// counted AND classified in a single pass. The cursor walks the track's
+/// samples in PRESENTATION order, and a sample is presented when its
+/// presentation interval [pts, pts+duration) overlaps the source (media) time
+/// range of at least one non-empty edit segment — exactly the samples
+/// AVAssetReader presents. Half-open comparison (exact CMTime, no Double
+/// seconds): `pts < segEnd && pts+duration > segStart`. A track without
+/// segments presents every sample. Returns nil only when the track has no
+/// sample cursor.
+func presentedSamples(of track: AVAssetTrack, segments: [AVAssetTrackSegment]) -> PresentedSamples? {
     guard let cursor = track.makeSampleCursor(presentationTimeStamp: .zero) else { return nil }
     let sourceRanges = segments.filter { !$0.isEmpty }.map { $0.timeMapping.source }
     var count = 0
+    var deltas: [CMTime] = []
+    var prevPTS: CMTime? = nil
     while true {
         let pts = cursor.presentationTimeStamp
         guard pts.isValid else { break }
+        let dur = cursor.currentSampleDuration
+        let end = (dur.isValid && dur != .indefinite) ? CMTimeAdd(pts, dur) : pts
+        let presented: Bool
         if segments.isEmpty {
-            count += 1
+            presented = true
         } else {
-            let dur = cursor.currentSampleDuration
-            let end = (dur.isValid && dur != .indefinite) ? CMTimeAdd(pts, dur) : pts
-            if sourceRanges.contains(where: { range in
+            presented = sourceRanges.contains(where: { range in
                 CMTimeCompare(pts, range.end) < 0
                     && CMTimeCompare(end, range.start) > 0
-            }) {
-                count += 1
-            }
+            })
+        }
+        if presented {
+            count += 1
+            if let prev = prevPTS { deltas.append(CMTimeSubtract(pts, prev)) }
+            prevPTS = pts
         }
         let stepped = cursor.stepInPresentationOrder(byCount: 1)
         if stepped <= 0 { break }
     }
-    return count
+    let allEqual = deltas.allSatisfy { CMTimeCompare($0, deltas[0]) == 0 }
+    return PresentedSamples(frameCount: count, isVFR: !allEqual)
 }
 
 private func codecName(_ fourcc: String) -> String {
@@ -211,10 +210,11 @@ public enum Probe {
         let start = try await contentStart(of: vtrack)
         let duration = (trackRange.end - start).seconds
         let fps = nominalFPS > 0 ? Double(nominalFPS) : nil
-        let inputs = ProbeInputs(asset: asset, track: vtrack)
+        let inputs = ProbeInputs(track: vtrack)
         let segments = try await vtrack.load(.segments)
-        let vfr = try await runBlocking { try isVFR(asset: inputs.asset, track: inputs.track) }
-        let frameCount = try await runBlocking { videoSampleCount(of: inputs.track, segments: segments) }
+        let presented = try await runBlocking { presentedSamples(of: inputs.track, segments: segments) }
+        let vfr = presented?.isVFR ?? false
+        let frameCount = presented?.frameCount
         let tags = VideoColorFacts(format)
         let height = Int(naturalSize.height)
         var assumedFields: [String] = []

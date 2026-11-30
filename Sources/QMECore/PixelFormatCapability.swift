@@ -109,7 +109,7 @@ enum PixelFormatCapability {
         // ProRes does not (fixed by the profile), so only the chroma family is checked there.
         if codec == .h264 || codec == .hevc, facts.bitDepth != candidate.bitDepth { return false }
         let segments = (try? await track.load(.segments)) ?? []
-        return videoSampleCount(of: track, segments: segments) == 1
+        return presentedSamples(of: track, segments: segments)?.frameCount == 1
     }
 
     private static func makeSample(format: OSType) -> CMSampleBuffer? {
