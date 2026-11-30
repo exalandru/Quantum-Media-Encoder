@@ -27,6 +27,16 @@ final class Job: Identifiable {
     var outputURL: URL?
     var outputBytes: Int64?
     var startedAt: Date?
+    /// Per-job cut (seconds from the first frame). Never part of the settings or of a preset.
+    var trim: TrimRange?
+    /// ~10 frames across the source for the trim bar (not persisted; generated on demand, bounded).
+    var filmstrip: [NSImage] = []
+    var filmstripRequested = false
+    /// Facts of a finished run (persisted) shown on the card.
+    var conformDropped: Int?
+    var conformDuplicated: Int?
+    var videoCopied = false
+    var audioTranscoded = false
 
     init(url: URL, preset: Preset, destinationFolder: URL? = nil) {
         self.id = UUID()
@@ -56,20 +66,39 @@ final class Job: Identifiable {
         self.outputURL = s.outputPath.map { URL(fileURLWithPath: $0) }
         self.outputBytes = s.outputBytes
         self.realtime = s.realtime
+        self.trim = s.trim
+        self.conformDropped = s.conformDropped
+        self.conformDuplicated = s.conformDuplicated
+        self.videoCopied = s.videoCopied ?? false
+        self.audioTranscoded = s.audioTranscoded ?? false
         if s.state == .done { progress = 1 }
     }
 
     var stored: StoredJob {
         StoredJob(id: id, sourcePath: url.path, presetID: presetID, presetName: presetName, presetBaseline: presetBaseline,
                   settings: settings, destinationPath: destinationFolder?.path, state: state, reason: reason,
-                  framesVerified: framesVerified, outputPath: outputURL?.path, outputBytes: outputBytes, realtime: realtime)
+                  framesVerified: framesVerified, outputPath: outputURL?.path, outputBytes: outputBytes, realtime: realtime,
+                  trim: trim, conformDropped: conformDropped, conformDuplicated: conformDuplicated,
+                  videoCopied: videoCopied, audioTranscoded: audioTranscoded)
     }
 
     var presetLabel: String { presetDeleted ? presetName + " (deleted)" : presetName }
     var isModified: Bool { settings != presetBaseline }
 
     /// The engine recipe, with the probed source size filling empty width/height.
-    var recipe: Recipe { settings.recipe(sourceWidth: report?.width, sourceHeight: report?.height) }
+    var recipe: Recipe {
+        settings.recipe(sourceWidth: report?.width, sourceHeight: report?.height, trim: trim, sourceDuration: report?.duration)
+    }
+
+    var sourceFacts: SourceFacts? { report.map(SourceFacts.init) }
+
+    /// Everything the engine would refuse for this job (empty = runnable). Needs the probe report for the source facts.
+    var issues: [JobIssue] { JobValidation.issues(settings: settings, trim: trim, source: sourceFacts) }
+    var trimIssue: JobIssue? { issues.first(where: \.isTrim) }
+    /// The job is waiting but must be fixed first: the queue skips it.
+    var needsFix: Bool { isEditable && report != nil && !issues.isEmpty }
+    /// Nominal source frame rate used for the frame grid.
+    var gridFPS: Double? { report?.fps }
 
     /// "source size", "1920×1080 fit", "1900×1060 crop".
     var outputSizeLabel: String {

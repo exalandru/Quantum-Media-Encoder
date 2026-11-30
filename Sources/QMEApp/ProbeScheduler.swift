@@ -7,6 +7,7 @@ protocol ProbeSink: AnyObject, Sendable {
     func probeStarted(_ id: UUID)
     func probeFinished(_ id: UUID, _ result: Result<ProbeReport, any Error>)
     func thumbnailReady(_ id: UUID, _ image: ThumbnailImage)
+    func filmstripReady(_ id: UUID, _ images: [ThumbnailImage])
 }
 
 
@@ -17,7 +18,7 @@ actor ProbeScheduler {
     /// Files probed concurrently. The single place this number lives.
     static let maxInFlight = 2
 
-    struct Item: Sendable { let id: UUID; let url: URL }
+    struct Item: Sendable { let id: UUID; let url: URL; var duration: Double? = nil; var filmstrip = false }
 
     private var queue: [(item: Item, scale: CGFloat)] = []
     private var workers = 0
@@ -47,6 +48,12 @@ actor ProbeScheduler {
     }
 
     private func process(_ item: Item, scale: CGFloat) async {
+        if item.filmstrip {
+            // Same bounded queue and slots as probing: ~10 frames for the trim bar of ONE file.
+            let frames = await Filmstrip.make(url: item.url, duration: item.duration ?? 0, scale: scale)
+            await sink.filmstripReady(item.id, frames)
+            return
+        }
         await sink.probeStarted(item.id)
         var duration: Double?
         do {

@@ -15,14 +15,25 @@ public struct StoredJob: Codable, Equatable, Sendable {
     public var outputPath: String?
     public var outputBytes: Int64?
     public var realtime: Double?
+    /// Per-job trim (never part of a preset). Absent in files written before E3: no trim.
+    public var trim: TrimRange?
+    /// Facts of a finished run, shown on the card: conform skipped / held counts, remux, AAC.
+    public var conformDropped: Int?
+    public var conformDuplicated: Int?
+    public var videoCopied: Bool?
+    public var audioTranscoded: Bool?
 
     public init(id: UUID, sourcePath: String, presetID: String, presetName: String, presetBaseline: JobSettings,
                 settings: JobSettings, destinationPath: String? = nil, state: JobState, reason: String? = nil,
-                framesVerified: Int? = nil, outputPath: String? = nil, outputBytes: Int64? = nil, realtime: Double? = nil) {
+                framesVerified: Int? = nil, outputPath: String? = nil, outputBytes: Int64? = nil, realtime: Double? = nil,
+                trim: TrimRange? = nil, conformDropped: Int? = nil, conformDuplicated: Int? = nil,
+                videoCopied: Bool? = nil, audioTranscoded: Bool? = nil) {
         self.id = id; self.sourcePath = sourcePath; self.presetID = presetID; self.presetName = presetName
         self.presetBaseline = presetBaseline; self.settings = settings; self.destinationPath = destinationPath
         self.state = state; self.reason = reason; self.framesVerified = framesVerified
         self.outputPath = outputPath; self.outputBytes = outputBytes; self.realtime = realtime
+        self.trim = trim; self.conformDropped = conformDropped; self.conformDuplicated = conformDuplicated
+        self.videoCopied = videoCopied; self.audioTranscoded = audioTranscoded
     }
 }
 

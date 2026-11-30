@@ -32,6 +32,8 @@ enum Theme {
     /// Import sheet backdrop (mockup `.dim`: rgba(5,7,10,.55) + blur 3px).
     static let sheetBackdrop = Color(hex: 0x05070a, opacity: 0.55)
     static let sheetBackdropBlur: CGFloat = 3
+    /// Trim bar: the cut-away part of the filmstrip (mockup `.e3-mask`).
+    static let mask = Color(hex: 0x05070a, opacity: 0.68)
     static let onAccent = Color(hex: 0x06121f)
     static let window = Color(hex: 0x05070a)
     static let windowBorder = Color(hex: 0x2a3342)
@@ -70,6 +72,7 @@ enum Theme {
     static let presetBarW: CGFloat = 22
     static let presetBarH: CGFloat = 3
     static let scrubH: CGFloat = 3
+    static let trimBarH: CGFloat = 56
 
     static func fontXS(_ w: Font.Weight = .regular) -> Font { .system(size: 12, weight: w) }
     static func fontSM(_ w: Font.Weight = .regular) -> Font { .system(size: 13, weight: w) }

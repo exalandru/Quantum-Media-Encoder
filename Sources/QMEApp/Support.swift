@@ -63,7 +63,8 @@ enum OutputNaming {
     /// `<name> – <codec>.<ext>` next to the source or in `folder`; `… 2`, `… 3` if taken. Never the source itself.
     static func plannedURL(source: URL, folder: URL?, settings: JobSettings) -> URL {
         let dir = folder ?? source.deletingLastPathComponent()
-        let base = "\(source.deletingPathExtension().lastPathComponent) – \(settings.codec.label)"
+        // Copy video has no codec to name: "<name> – copy.<ext>".
+        let base = "\(source.deletingPathExtension().lastPathComponent) – \(settings.copyVideo ? "copy" : settings.codec.label)"
         let ext = settings.container.rawValue
         let fm = FileManager.default
         var candidate = dir.appendingPathComponent("\(base).\(ext)")
@@ -119,6 +120,33 @@ enum Thumbnails {
         return ThumbnailImage(cgImage: result.image)
     }
     static let sampleFraction = 0.1
+}
+
+enum Filmstrip {
+    /// Frames across the trim bar.
+    static let count = 10
+
+    /// `count` frames at the middle of equal slices of the file (keyframe tolerance: fast, not frame exact).
+    /// Runs off the main actor; the scheduler admits one file at a time per slot.
+    @concurrent
+    static func make(url: URL, duration: Double, scale: CGFloat) async -> [ThumbnailImage] {
+        guard duration > 0 else { return [] }
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let side = 160 * scale
+        generator.maximumSize = CGSize(width: side, height: side)
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let times = (0..<count).map { CMTime(seconds: duration * (Double($0) + 0.5) / Double(count), preferredTimescale: 600) }
+        var out: [ThumbnailImage] = []
+        for t in times {
+            if Task.isCancelled { break }
+            if let r = try? await generator.image(at: t) { out.append(ThumbnailImage(cgImage: r.image)) }
+            else if let last = out.last { out.append(last) }
+        }
+        return out.count == count ? out : []
+    }
 }
 
 // MARK: - Quick Look

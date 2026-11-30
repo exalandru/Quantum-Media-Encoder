@@ -34,14 +34,20 @@ public struct JobSettings: Codable, Equatable, Sendable {
     public var audio: AudioMode
     public var colorTags: ColorTags
     public var geometry: GeometrySettings
+    /// Constant frame rate (one of `ConformRate.supported`, by nominal value); nil = the source's own timing.
+    public var conformFPS: Double?
+    /// Copy the compressed video untouched (rewrap). `codec` is then ignored by the engine.
+    public var copyVideo: Bool
 
     public init(codec: OutputCodec, container: OutputContainer, audio: AudioMode = .passthrough,
-                colorTags: ColorTags = ColorTags(), geometry: GeometrySettings = GeometrySettings()) {
+                colorTags: ColorTags = ColorTags(), geometry: GeometrySettings = GeometrySettings(),
+                conformFPS: Double? = nil, copyVideo: Bool = false) {
         self.codec = codec; self.container = container; self.audio = audio
         self.colorTags = colorTags; self.geometry = geometry
+        self.conformFPS = conformFPS; self.copyVideo = copyVideo
     }
 
-    private enum CodingKeys: String, CodingKey { case codec, container, audio, colorTags, geometry }
+    private enum CodingKeys: String, CodingKey { case codec, container, audio, colorTags, geometry, conformFPS, copyVideo }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,11 +56,25 @@ public struct JobSettings: Codable, Equatable, Sendable {
         audio = try c.decodeIfPresent(AudioMode.self, forKey: .audio) ?? .passthrough
         colorTags = try c.decodeIfPresent(ColorTags.self, forKey: .colorTags) ?? ColorTags()
         geometry = try c.decodeIfPresent(GeometrySettings.self, forKey: .geometry) ?? GeometrySettings()
+        conformFPS = try c.decodeIfPresent(Double.self, forKey: .conformFPS)
+        copyVideo = try c.decodeIfPresent(Bool.self, forKey: .copyVideo) ?? false
     }
 
     /// The engine recipe. The source size is needed to fill an empty width/height; without it
     /// (not probed yet) a half-empty size cannot be resolved and no size is sent.
-    public func recipe(sourceWidth: Int?, sourceHeight: Int?) -> Recipe {
+    ///
+    /// `trim` is per job (never part of the settings or of a preset); nil or the whole file = no trim.
+    /// With Copy video the engine refuses crop, size, colour tags and conform, so none of them is sent
+    /// (the inspector locks them; `JobValidation` reports a stored combination before the queue runs it).
+    public func recipe(sourceWidth: Int?, sourceHeight: Int?, trim: TrimRange? = nil,
+                       sourceDuration: Double? = nil) -> Recipe {
+        let cut = trim.flatMap { t -> Trim? in
+            if let d = sourceDuration, t.isWhole(duration: d) { return nil }
+            return Trim(startSeconds: t.start, durationSeconds: t.end - t.start)
+        }
+        if copyVideo {
+            return Recipe(container: container, codec: codec, audio: audio, trim: cut, copyVideo: true)
+        }
         let g = geometry
         let crop = g.hasCrop ? Crop(left: g.cropLeft, right: g.cropRight, top: g.cropTop, bottom: g.cropBottom) : nil
         var size: OutputSize?
@@ -64,7 +84,7 @@ public struct JobSettings: Codable, Equatable, Sendable {
             if let w = g.width ?? cw, let h = g.height ?? ch { size = OutputSize(width: w, height: h) }
         }
         return Recipe(container: container, codec: codec, audio: audio, colorTags: colorTags,
-                      crop: crop, size: size, fit: g.fit)
+                      conformFPS: conformFPS, crop: crop, size: size, fit: g.fit, trim: cut)
     }
 }
 

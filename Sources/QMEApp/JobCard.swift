@@ -57,7 +57,9 @@ struct JobCard: View {
         switch job.state {
         case .queued: Tag(text: "Waiting for probe")
         case .probing: Tag(text: "Probing", spinner: true)
-        case .waiting: Tag(text: "Waiting")
+        case .waiting:
+            if job.needsFix { Tag(text: "Fix settings", style: .down, icon: "exclamationmark.triangle") }
+            else { Tag(text: "Waiting") }
         case .running: Tag(text: "Encoding", style: .acc, spinner: true)
         case .done: Tag(text: "Done", style: .live, icon: "checkmark")
         case .failed: Tag(text: "Failed", style: .down, icon: "exclamationmark.triangle")
@@ -91,7 +93,11 @@ struct JobCard: View {
             else { SpecPill(text: "reading…") }
             if job.state != .refused {
                 Image(systemName: "arrow.right").font(Theme.icon(Theme.iconS)).foregroundStyle(Theme.faint)
-                SpecPill(bold: job.presetLabel, rest: outputRest)
+                if job.settings.copyVideo {
+                    SpecPill(bold: "Copy video", rest: job.settings.container.label)
+                } else {
+                    SpecPill(bold: job.presetLabel, rest: outputRest)
+                }
             }
         }
     }
@@ -104,7 +110,9 @@ struct JobCard: View {
     }
 
     private var outputRest: String {
-        job.isModified ? job.outputSizeLabel + " · custom" : job.outputSizeLabel
+        var rest = job.isModified ? job.outputSizeLabel + " · custom" : job.outputSizeLabel
+        if job.state == .done, let f = job.settings.conformFPS { rest += " · \(FrameRates.label(f))p" }
+        return rest
     }
 
     private var progressRow: some View {
@@ -127,12 +135,21 @@ struct JobCard: View {
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
             return t
         case .waiting, .probing, .queued:
-            var t = [Tag(text: job.destinationLabel, mono: true, truncate: true)]
+            // Invalid settings: only the reasons (the queue skips the job until they are fixed).
+            if job.needsFix { return job.issues.map { Tag(text: $0.tagText, style: .down, mono: true) } }
+            var t = CardFacts.waitingTags(settings: job.settings, trim: job.trim, duration: job.report?.duration)
+                .map { Tag(text: $0, mono: true) }
+            t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
             if !job.assumedColorFields.isEmpty { t.append(Self.assumedTag) }
             return t
         case .done:
             var t: [Tag] = []
-            if let n = job.framesVerified { t.append(Tag(text: "\(n)/\(n) frames verified", style: .live, mono: true)) }
+            let facts = CardFacts.finishedTags(settings: job.settings, written: job.framesVerified, dropped: job.conformDropped,
+                                               duplicated: job.conformDuplicated, videoCopied: job.videoCopied)
+            for (i, text) in facts.enumerated() {
+                let verified = text.hasSuffix("frames verified") || text.hasSuffix("frames identical")
+                t.append(Tag(text: text, style: verified && i == 0 ? .live : .plain, mono: true))
+            }
             if let c = job.effectiveColorSummary { t.append(Tag(text: c, mono: true)) }
             if !job.assumedColorFields.isEmpty { t.append(Self.assumedTag) }
             if let b = job.outputBytes { t.append(Tag(text: Fmt.bytes(b), mono: true)) }

@@ -216,11 +216,14 @@ struct QMEPicker<ID: Hashable>: View {
     /// Options shown but not selectable; `disabledHelp` is the tooltip explaining why.
     var disabledIDs: Set<ID> = []
     var disabledHelp: String? = nil
+    /// A separator line is drawn before these options.
+    var separatorBefore: Set<ID> = []
     let onSelect: (ID) -> Void
 
     var body: some View {
         Menu {
             ForEach(options.indices, id: \.self) { i in
+                if separatorBefore.contains(options[i].id) { Divider() }
                 Button(options[i].label) { onSelect(options[i].id) }
                     .disabled(disabledIDs.contains(options[i].id))
             }

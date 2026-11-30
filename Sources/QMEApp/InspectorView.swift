@@ -19,7 +19,7 @@ struct InspectorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.s3) {
                         quick(focus)
-                        InspectorSections(model: model, job: focus, locked: locked, openRaw: $openRaw)
+                        InspectorSections(model: model, job: focus, jobs: editable, locked: locked, openRaw: $openRaw)
                         if locked {
                             Text("Settings of a running or finished job are locked. Select waiting jobs to change them — several at once if you like.")
                                 .font(Theme.fontXS()).foregroundStyle(Theme.faint).lineSpacing(3)
@@ -79,7 +79,7 @@ struct InspectorView: View {
     private var scope: String {
         switch editable.count {
         case 0: "Edits apply to the selected waiting job(s)"
-        case 1: "Applies to 1 selected job"
+        case 1: "Presets keep frame rate and audio, not the trim"
         default: "Applies to \(editable.count) selected jobs"
         }
     }
@@ -103,7 +103,7 @@ struct InspectorView: View {
                 }
                 .disabled(locked).opacity(locked ? 0.5 : 1)
             }
-            outputCard(job)
+            if sel.count > 1 || job.issues.isEmpty { outputCard(job) }
         }
     }
 
@@ -120,13 +120,28 @@ struct InspectorView: View {
                 if sel.count > 1 { Text("+ \(sel.count - 1)").font(Theme.fontSM()).foregroundStyle(Theme.faint) }
             }
             FlowLayout(spacing: 6) {
-                Tag(text: job.settings.codec.label, mono: true)
-                Tag(text: job.settings.codec.streamFact, mono: true)
-                Tag(text: job.outputSizeLabel, mono: true)
-                if let r = job.report, let fps = r.fps { Tag(text: "\(Fmt.fps(fps))p", mono: true) }
-                Tag(text: job.effectiveColorSummary ?? "colour: undeclared", mono: true)
-                if !job.assumedColorFields.isEmpty { JobCard.assumedTag }
-                Tag(text: job.settings.audio == .passthrough ? "audio copy" : "no audio", mono: true)
+                if job.settings.copyVideo {
+                    Tag(text: "\(job.report?.videoCodecName ?? "video") (copied)", mono: true)
+                    if let r = job.report { Tag(text: "\(r.width)×\(r.height)", mono: true) }
+                    if let r = job.report, let fps = r.fps { Tag(text: "\(Fmt.fps(fps))p as source", mono: true) }
+                } else {
+                    Tag(text: job.settings.codec.label, mono: true)
+                    Tag(text: job.settings.codec.streamFact, mono: true)
+                    Tag(text: job.outputSizeLabel, mono: true)
+                    if let f = job.settings.conformFPS { Tag(text: "\(FrameRates.label(f)) fps constant", mono: true) }
+                    else if let r = job.report, let fps = r.fps { Tag(text: "\(Fmt.fps(fps))p", mono: true) }
+                    if let t = job.trim, let d = job.report?.duration, !t.isWhole(duration: d), job.trimIssue == nil {
+                        Tag(text: String(format: "%.3f s · %d fr", t.duration,
+                                         FrameGrid.frameCount(start: t.start, end: t.end, fps: job.gridFPS)), mono: true)
+                    }
+                    Tag(text: job.effectiveColorSummary ?? "colour: undeclared", mono: true)
+                    if !job.assumedColorFields.isEmpty { JobCard.assumedTag }
+                }
+                switch job.settings.audio {
+                case .passthrough: Tag(text: "audio copy", mono: true)
+                case .none: Tag(text: "no audio", mono: true)
+                case .aac(let b): Tag(text: "AAC \(b / 1000)k", mono: true)
+                }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)

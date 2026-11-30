@@ -230,6 +230,20 @@ final class AppModel: ProbeSink {
         job(id)?.thumbnail = NSImage(cgImage: image.cgImage, size: .zero)
     }
 
+    func filmstripReady(_ id: UUID, _ images: [ThumbnailImage]) {
+        job(id)?.filmstrip = images.map { NSImage(cgImage: $0.cgImage, size: .zero) }
+    }
+
+    /// Asks the bounded scheduler for the trim bar frames of a probed job (once per job per launch).
+    func requestFilmstrip(_ job: Job) {
+        guard !job.filmstripRequested, job.filmstrip.isEmpty, let d = job.report?.duration, d > 0 else { return }
+        job.filmstripRequested = true
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let scheduler = probeScheduler
+        let item = ProbeScheduler.Item(id: job.id, url: job.url, duration: d, filmstrip: true)
+        Task { await scheduler.enqueue([item], thumbnailScale: scale) }
+    }
+
     private func job(_ id: UUID) -> Job? { jobs.first { $0.id == id } }
 
     // MARK: Selection
@@ -258,7 +272,8 @@ final class AppModel: ProbeSink {
     func pump() {
         guard queueRunning, running == nil else { return }
         // A restored job waits for its probe report (the source size is needed for the recipe).
-        if let next = jobs.first(where: { $0.state == .waiting && $0.report != nil }) {
+        // A job with invalid settings is skipped (never sent to the engine) and runs normally once fixed.
+        if let next = jobs.first(where: { $0.state == .waiting && $0.report != nil && $0.issues.isEmpty }) {
             start(next)
         } else if !jobs.contains(where: { $0.state == .probing || $0.state == .queued || ($0.state == .waiting && $0.report == nil) }) {
             queueRunning = false
@@ -334,6 +349,10 @@ final class AppModel: ProbeSink {
         job.state = .done
         job.progress = 1
         job.framesVerified = result.framesWritten
+        job.conformDropped = result.conformDropped
+        job.conformDuplicated = result.conformDuplicated
+        job.videoCopied = result.videoCopied
+        job.audioTranscoded = result.audioTranscoded
         job.outputURL = result.outputURL
         job.secondsLeft = nil
         if let started = job.startedAt, duration > 0 {
@@ -378,6 +397,7 @@ final class AppModel: ProbeSink {
         copy.presetDeleted = job.presetDeleted
         copy.presetBaseline = job.presetBaseline
         copy.settings = job.settings
+        copy.trim = job.trim
         copy.report = job.report
         copy.thumbnail = job.thumbnail
         copy.state = .waiting
@@ -417,14 +437,45 @@ final class AppModel: ProbeSink {
 
     func setCodec(_ codec: OutputCodec) {
         edit { j in
+            j.settings.copyVideo = false
             j.settings.codec = codec
             if !codec.isAllowed(in: j.settings.container) { j.settings.container = .mov }
         }
     }
     func setContainer(_ c: OutputContainer) {
-        edit { j in if j.settings.codec.isAllowed(in: c) { j.settings.container = c } }
+        edit { j in if j.settings.copyVideo || j.settings.codec.isAllowed(in: c) { j.settings.container = c } }
     }
-    func setAudio(_ a: AudioMode) { edit { $0.settings.audio = a } }
+    func setAudio(_ a: AudioMode) {
+        edit { j in
+            // AAC is refused by Copy video and by more than 8 channels: the inspector disables it, this is the backstop.
+            if case .aac = a, j.settings.copyVideo || (j.report?.audioChannels ?? 0) > AACLimits.maxChannels { return }
+            j.settings.audio = a
+        }
+    }
+
+    /// "Copy video" in the codec picker. Everything it cannot combine with is reset (the sections are locked
+    /// in the inspector): size & crop, colour tags, constant frame rate, AAC → Copy audio.
+    func setCopyVideo() {
+        edit { j in
+            j.settings.copyVideo = true
+            j.settings.conformFPS = nil
+            j.settings.geometry = GeometrySettings()
+            j.settings.colorTags = ColorTags()
+            if case .aac = j.settings.audio { j.settings.audio = .passthrough }
+        }
+    }
+
+    /// nil = "Same as source". Ignored while Copy video is on (a copy cannot change the rate).
+    func setConformFPS(_ fps: Double?) {
+        edit { j in if !j.settings.copyVideo || fps == nil { j.settings.conformFPS = fps } }
+    }
+
+    /// The trim belongs to ONE job: it is only edited with a single editable job selected.
+    func setTrim(_ t: TrimRange?) {
+        guard editableSelection.count == 1, let j = editableSelection.first else { return }
+        j.trim = t
+        scheduleSave()
+    }
     func setColor(primaries: String??, transfer: String??, matrix: String??) {
         edit { j in
             if let p = primaries { j.settings.colorTags.primaries = p }
