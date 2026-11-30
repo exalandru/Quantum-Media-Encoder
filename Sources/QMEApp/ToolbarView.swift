@@ -20,6 +20,11 @@ struct ToolbarView: View {
             Tag(text: Hardware.tag, mono: true)
             Rectangle().fill(Theme.line).frame(width: 1, height: Theme.dividerH).padding(.horizontal, Theme.s1)
             if !model.jobs.isEmpty {
+                HStack(spacing: 8) {
+                    QMESwitch(isOn: model.keepAwake) { model.keepAwake.toggle() }
+                    Text("Keep Mac awake").font(Theme.fontSM()).foregroundStyle(Theme.muted)
+                }
+                .help("Prevents idle sleep while a job is encoding")
                 Button { model.toggleQueue() } label: {
                     ButtonLabel(symbol: model.queueRunning ? "pause.fill" : "play.fill",
                                 title: model.queueRunning ? "Pause Queue" : "Start Queue")

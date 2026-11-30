@@ -32,13 +32,25 @@ final class AppModel: ProbeSink {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var writeGate = WriteGate()
     private var anchor: UUID?
-    private var runningTask: Task<Void, Never>?
+    private var runningTask: Task<Void, Never>? {
+        didSet { updateAwake() }
+    }
+    /// Held while a job is encoding (when `keepAwake` is on); the QVU-style idle-sleep assertion.
+    private var awakeActivity: NSObjectProtocol?
+    var keepAwake = true {
+        didSet {
+            UserDefaults.standard.set(keepAwake, forKey: "keepMacAwake")
+            updateAwake()
+        }
+    }
+    var isHoldingAwake: Bool { awakeActivity != nil }
     @ObservationIgnored private lazy var probeScheduler = ProbeScheduler(sink: self)
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         storeDirectory = StoreLocation.resolve(arguments: CommandLine.arguments, bundleID: Bundle.main.bundleIdentifier,
                                                applicationSupport: support)
+        keepAwake = UserDefaults.standard.object(forKey: "keepMacAwake") as? Bool ?? true
         queueStore = JSONFileStore(url: storeDirectory.appendingPathComponent("queue.json"))
         presetStore = JSONFileStore(url: storeDirectory.appendingPathComponent("presets.json"))
         // Capture/QA aid: `--start-queue` starts the queue as soon as files arrive.
@@ -320,6 +332,17 @@ final class AppModel: ProbeSink {
 
     /// True while a job is encoding.
     var isEncoding: Bool { runningTask != nil }
+
+    /// Begins the idle-sleep assertion exactly while a job is encoding and `keepAwake` is on.
+    private func updateAwake() {
+        if runningTask != nil && keepAwake {
+            if awakeActivity == nil {
+                awakeActivity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "QME is encoding")
+            }
+        } else {
+            if let a = awakeActivity { ProcessInfo.processInfo.endActivity(a); awakeActivity = nil }
+        }
+    }
     @ObservationIgnored private(set) var isTerminating = false
 
     /// Quit while encoding: stop starting jobs, cancel the running one and wait for the engine to

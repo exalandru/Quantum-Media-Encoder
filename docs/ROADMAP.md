@@ -90,7 +90,10 @@ Gate: kill-switch tests: partial file drop, disk-full simulation, permission
 loss mid-run (security-scoped bookmarks if sandboxed — see distribution note),
 poisoned file isolation.
 
-## E5 — Multi-job concurrency + performance honesty
+## E5 — Multi-job concurrency + performance honesty (dropped, decision 2026-11-30)
+
+Dropped by the user: jobs run one at a time, in order. The anti-sleep part moved to G2 ("Keep Mac
+awake" toolbar switch, QVU behaviour).
 
 Queue scheduler with bounded parallel encodes; per-job byte-count progress;
 energy/thermal consideration (App Sleep disable during encode). Benchmark
@@ -126,7 +129,6 @@ HandBrake runs circles slower (hardware encode), v1 is done.
 | Outputs | ProRes 422HQ/4444/4444XQ, H.264, HEVC — MOV and MP4 |
 | Recipes | scale up/down, crop, fit mode |
 | Failure | cancel mid-job, disk full, poisoned file, permission loss, app restart mid-queue |
-| Concurrency | 1 vs N jobs byte-identical outputs |
 
 ## Remaining non-guarantees (explicit)
 

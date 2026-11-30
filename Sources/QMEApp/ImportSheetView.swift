@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import QMEAppModel
 
 // MARK: - Small controls
@@ -26,16 +27,22 @@ struct CheckBox: View {
 struct QMESwitch: View {
     let isOn: Bool
     let toggle: () -> Void
+    @State private var hover = false
     var body: some View {
         Button(action: toggle) {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? Theme.accentLine : Theme.line)
+                Capsule().fill(isOn ? Theme.accentLine : (hover ? Theme.raised : Theme.line))
                 Circle().fill(isOn ? Color.white : Theme.muted).frame(width: 14, height: 14).padding(3)
             }
             .frame(width: 34, height: 20)
             .animation(.easeOut(duration: 0.15), value: isOn)
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            hover = inside
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .onDisappear { if hover { NSCursor.pop(); hover = false } }
     }
 }
 
