@@ -125,12 +125,97 @@ public struct PixelFormatCandidate: Sendable, Equatable {
     public let range: String
 }
 
-public enum AudioMode: String, Codable, Sendable, Equatable {
+public enum AudioMode: Codable, Sendable, Hashable {
     /// Copy every audio track through untouched. Refused (typed error) if the
     /// target container cannot hold the source audio as-is.
     case passthrough
     /// Drop audio deliberately. A declared choice, never a fallback.
     case none
+    /// Decode every source audio track and re-encode it as AAC-LC. `bitrate` is
+    /// bits per second PER STEREO PAIR (the UI offers 128/192/256/320 kbps); the
+    /// encoder bitrate of a track is `bitrate * channels / 2` (mono 64 k at 128 k,
+    /// 5.1 = 3 pairs = 384 k). Channel count and layout are preserved up to 8
+    /// channels; the sample rate is kept for 44.1/48 kHz, else resampled to 48 kHz.
+    case aac(bitrate: Int)
+
+    /// Stable text form, also the Codable form ("passthrough", "none", "aac:192000").
+    /// Older recipes only ever contained the first two, so they still decode.
+    public var rawValue: String {
+        switch self {
+        case .passthrough: return "passthrough"
+        case .none: return "none"
+        case .aac(let bitrate): return "aac:\(bitrate)"
+        }
+    }
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "passthrough": self = .passthrough
+        case "none": self = .none
+        default:
+            guard rawValue.hasPrefix("aac:"), let bitrate = Int(rawValue.dropFirst(4)), bitrate > 0 else { return nil }
+            self = .aac(bitrate: bitrate)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let mode = AudioMode(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "unknown audio mode \(raw)"))
+        }
+        self = mode
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+/// A frame-accurate cut on the source's video timeline. `start` is measured from
+/// the first presented video frame of the source (`ProbeReport.videoStart`),
+/// both are exact rational times. The output keeps the frames whose
+/// presentation time lies in the half-open range [start, start + duration) and
+/// is rebased so that the range start is output time 0 (source frame spacing
+/// preserved exactly). A range running past the end of the video is clamped to it.
+public struct Trim: Codable, Sendable, Equatable {
+    public var start: CMTime
+    public var duration: CMTime
+
+    public init(start: CMTime, duration: CMTime) {
+        self.start = start
+        self.duration = duration
+    }
+
+    /// Seconds → rational time with a 1/60000 s grid (exact for every value the UI
+    /// or qmebench can type with up to four decimals).
+    public init(startSeconds: Double, durationSeconds: Double) {
+        self.start = CMTime(value: CMTimeValue((startSeconds * 60_000).rounded()), timescale: 60_000)
+        self.duration = CMTime(value: CMTimeValue((durationSeconds * 60_000).rounded()), timescale: 60_000)
+    }
+
+    private enum CodingKeys: String, CodingKey { case startValue, startTimescale, durationValue, durationTimescale }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        start = CMTime(value: try c.decode(Int64.self, forKey: .startValue),
+                       timescale: try c.decode(Int32.self, forKey: .startTimescale))
+        duration = CMTime(value: try c.decode(Int64.self, forKey: .durationValue),
+                          timescale: try c.decode(Int32.self, forKey: .durationTimescale))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(start.value, forKey: .startValue)
+        try c.encode(start.timescale, forKey: .startTimescale)
+        try c.encode(duration.value, forKey: .durationValue)
+        try c.encode(duration.timescale, forKey: .durationTimescale)
+    }
+
+    public static func == (a: Trim, b: Trim) -> Bool {
+        CMTimeCompare(a.start, b.start) == 0 && CMTimeCompare(a.duration, b.duration) == 0
+    }
 }
 
 /// One immutable description of "convert this source into this format".
@@ -140,10 +225,19 @@ public struct Recipe: Codable, Sendable, Equatable {
     public var codec: OutputCodec
     public var audio: AudioMode
     public var colorTags: ColorTags
-    /// VFR→CFR conformance target. Not implemented yet (E3): a non-nil value is
-    /// refused with `PipelineError.conformUnsupported`, never ignored.
+    /// VFR→CFR conformance target: one of 23.976, 24, 25, 29.97, 30, 50, 59.94,
+    /// 60 (resolved to the exact rational, e.g. 30000/1001); any other value is
+    /// refused with `PipelineError.conformUnsupported`, never rounded.
     /// Nil = preserve source timing.
     public var conformFPS: Double?
+    /// Frame-accurate cut (see `Trim`). Nil = the whole source.
+    public var trim: Trim?
+    /// Copy the compressed video untouched (MOV↔MP4 rewrap, no re-encode).
+    /// `codec` is ignored when set. Deliberately a flag and not an `OutputCodec`
+    /// case: `OutputCodec` is switched over exhaustively by the app model, which
+    /// this phase must not change. Refused (typed) together with colour tags,
+    /// crop, size, matrix or conform.
+    public var copyVideo: Bool
     /// Pixels removed from each edge of the STORED source frame (before any
     /// display rotation). Nil or all zero = no crop.
     public var crop: Crop?
@@ -154,7 +248,8 @@ public struct Recipe: Codable, Sendable, Equatable {
 
     public init(container: OutputContainer, codec: OutputCodec, audio: AudioMode = .passthrough,
                 colorTags: ColorTags = ColorTags(), conformFPS: Double? = nil,
-                crop: Crop? = nil, size: OutputSize? = nil, fit: FitMode = .fit) {
+                crop: Crop? = nil, size: OutputSize? = nil, fit: FitMode = .fit,
+                trim: Trim? = nil, copyVideo: Bool = false) {
         self.container = container
         self.codec = codec
         self.audio = audio
@@ -163,10 +258,12 @@ public struct Recipe: Codable, Sendable, Equatable {
         self.crop = crop
         self.size = size
         self.fit = fit
+        self.trim = trim
+        self.copyVideo = copyVideo
     }
 
     private enum CodingKeys: String, CodingKey {
-        case container, codec, audio, colorTags, conformFPS, crop, size, fit
+        case container, codec, audio, colorTags, conformFPS, crop, size, fit, trim, copyVideo
     }
 
     /// Older recipes (E1) have no geometry keys: they decode as identity.
@@ -180,6 +277,8 @@ public struct Recipe: Codable, Sendable, Equatable {
         crop = try c.decodeIfPresent(Crop.self, forKey: .crop)
         size = try c.decodeIfPresent(OutputSize.self, forKey: .size)
         fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? .fit
+        trim = try c.decodeIfPresent(Trim.self, forKey: .trim)
+        copyVideo = try c.decodeIfPresent(Bool.self, forKey: .copyVideo) ?? false
     }
 }
 

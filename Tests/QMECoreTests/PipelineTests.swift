@@ -614,9 +614,10 @@ final class PipelineTests: XCTestCase {
     func testConformFPSIsRefusedNotIgnored() async throws {
         let source = try await makeSource()
         let before = listing(dir)
-        await assertThrows(.conformUnsupported(24)) {
+        // E3 implements conform for the eight standard rates (24 is one of them); any other value stays refused.
+        await assertThrows(.conformUnsupported(29)) {
             _ = try await Pipeline.convert(url: source,
-                                           recipe: Recipe(container: .mov, codec: .h264, conformFPS: 24),
+                                           recipe: Recipe(container: .mov, codec: .h264, conformFPS: 29),
                                            destination: self.url("c.mov"))
         }
         assertNoNewFiles(before)

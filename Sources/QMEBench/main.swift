@@ -8,6 +8,8 @@ import QMECore
 //       --container mov|mp4 --out <path> [--audio passthrough|none] [--overwrite]
 //       [--color-primaries X --color-transfer Y --color-matrix Z --color-range video|full]
 //       [--crop l,r,t,b] [--size WxH] [--fit fit|fill|stretch] [--matrix 709|601]
+//       [--trim start,duration] [--conform 23.976|24|25|29.97|30|50|59.94|60]
+//       [--audio copy|passthrough|none|aac:<kbps>]   (--codec copy = rewrap the compressed video)
 //   qmebench version
 
 func fail(_ message: String, _ code: Int32 = 1) -> Never {
@@ -41,6 +43,7 @@ func parseArgs(_ args: [String]) -> (positional: [String], flags: [String: Strin
     return (positional, flags)
 }
 
+/// `--codec copy` is the video remux: the recipe's codec is then ignored.
 func parseCodec(_ raw: String?) -> OutputCodec {
     guard let raw else { fail("--codec required (prores422hq|proRes4444|proRes4444XQ|h264|hevc)") }
     let normalized = raw.lowercased()
@@ -65,7 +68,7 @@ func parseContainer(_ raw: String?) -> OutputContainer {
 
 switch command {
 case "version":
-    print("qmebench 1.0.0 (QME E1)")
+    print("qmebench 1.0.0 (QME E3)")
 case "probe":
     let (positional, _) = parseArgs(Array(args.dropFirst()))
     guard let file = positional.first else { fail("usage: qmebench probe <file>") }
@@ -83,7 +86,8 @@ case "probe":
 case "convert":
     let (positional, flags) = parseArgs(Array(args.dropFirst()))
     guard let file = positional.first else { fail("usage: qmebench convert <file> --codec … --out <path>") }
-    let codec = parseCodec(flags["codec"])
+    let copyVideo = flags["codec"]?.lowercased() == "copy"
+    let codec = copyVideo ? OutputCodec.hevc : parseCodec(flags["codec"])
     let container = parseContainer(flags["container"])
     guard let outPath = flags["out"] else { fail("--out required") }
 
@@ -98,9 +102,23 @@ case "convert":
     )
     let audio: AudioMode
     switch flags["audio"]?.lowercased() {
-    case nil, "passthrough": audio = .passthrough
+    case nil, "passthrough", "copy": audio = .passthrough
     case "none": audio = .none
-    default: fail("unknown --audio value: \(flags["audio"] ?? "") (passthrough|none)")
+    case let value? where value.hasPrefix("aac:"):
+        guard let kbps = Int(value.dropFirst(4)), kbps > 0 else { fail("--audio aac:<kbps> expects a positive integer") }
+        audio = .aac(bitrate: kbps * 1000)
+    default: fail("unknown --audio value: \(flags["audio"] ?? "") (copy|none|aac:<kbps>)")
+    }
+    var trim: Trim?
+    if let raw = flags["trim"] {
+        let v = raw.split(separator: ",").compactMap { Double($0) }
+        guard v.count == 2 else { fail("--trim expects start,duration (seconds)") }
+        trim = Trim(startSeconds: v[0], durationSeconds: v[1])
+    }
+    var conformFPS: Double?
+    if let raw = flags["conform"] {
+        guard let fps = Double(raw) else { fail("--conform expects a frame rate") }
+        conformFPS = fps
     }
     var crop: Crop?
     if let raw = flags["crop"] {
@@ -133,17 +151,48 @@ case "convert":
         codec: codec,
         audio: audio,
         colorTags: colorTags,
+        conformFPS: conformFPS,
         crop: crop,
         size: size,
-        fit: fit
+        fit: fit,
+        trim: trim,
+        copyVideo: copyVideo
     )
     do {
         let result = try await Pipeline.convert(url: sourceURL, recipe: recipe, destination: destination,
                                                   overwrite: flags["overwrite"] != nil)
         let assumed = result.assumedColorFields.isEmpty ? "none" : result.assumedColorFields.joined(separator: ",")
-        print("OK frames=\(result.framesWritten) source=\(String(format: "%.2f", result.sourceDuration))s written=\(String(format: "%.2f", result.writtenDuration))s audio=\(result.audioPassedThrough) out=\(result.outputURL.path) assumed=\(assumed)")
+        print("OK frames=\(result.framesWritten) source=\(String(format: "%.2f", result.sourceDuration))s written=\(String(format: "%.2f", result.writtenDuration))s audio=\(result.audioPassedThrough) out=\(result.outputURL.path) assumed=\(assumed) audioTranscoded=\(result.audioTranscoded) videoCopied=\(result.videoCopied) dup=\(result.conformDuplicated) drop=\(result.conformDropped)")
+        for warning in result.warnings { print("WARNING \(warning)") }
     } catch {
         fail("convert failed: \(error.localizedDescription) [\(error)]", 2)
+    }
+case "syncwitness":
+    // qmebench syncwitness --seconds 1800 --fps 25 [--audio copy|aac:<kbps>] [--dir <scratch dir>]
+    // Synthesizes a VFR clip with 10 flash+beep events, conforms it, and measures the events in the output.
+    let (_, flags) = parseArgs(Array(args.dropFirst()))
+    let seconds = Double(flags["seconds"] ?? "60") ?? 60
+    guard let fps = Double(flags["fps"] ?? "30") else { fail("--fps expects a rate") }
+    let dir = URL(fileURLWithPath: flags["dir"] ?? NSTemporaryDirectory())
+    let sourceURL = dir.appendingPathComponent("syncwitness-source.mov")
+    let outURL = dir.appendingPathComponent("syncwitness-out.mov")
+    var audio = AudioMode.passthrough
+    if let raw = flags["audio"], raw.hasPrefix("aac:"), let k = Int(raw.dropFirst(4)) { audio = .aac(bitrate: k * 1000) }
+    do {
+        let started = Date()
+        let events = try await SyncWitness.synthesize(to: sourceURL, seconds: seconds)
+        print("synthesized \(seconds) s in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        let recipe = Recipe(container: .mov, codec: .h264, audio: audio, conformFPS: fps)
+        let result = try await Pipeline.convert(url: sourceURL, recipe: recipe, destination: outURL, overwrite: true)
+        print("converted frames=\(result.framesWritten) dup=\(result.conformDuplicated) drop=\(result.conformDropped)")
+        let m = try await SyncWitness.measure(url: outURL)
+        let report = try SyncWitness.compare(events: events, measurement: m)
+        let frame = 1 / fps
+        print("events=\(report.events) fps=\(fps) maxAVError=\(String(format: "%.5f", report.maxAVError)) s = \(String(format: "%.3f", report.maxAVError / frame)) output frames; maxFlashError=\(String(format: "%.5f", report.maxFlashError)) maxBeepError=\(String(format: "%.5f", report.maxBeepError))")
+        try? FileManager.default.removeItem(at: sourceURL)
+        try? FileManager.default.removeItem(at: outURL)
+    } catch {
+        fail("syncwitness failed: \(error)", 2)
     }
 default:
     fail("unknown command: \(command)")
