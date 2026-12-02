@@ -24,6 +24,8 @@ final class AppModel: ProbeSink {
     var newFilesPresetID = Preset.default.id
     var importSheet: ImportSheetModel?
     var presetManagerOpen = false
+    /// The job whose Diagnostics sheet is open.
+    var diagnosticsJobID: UUID?
     private(set) var presets = PresetLibrary()
     /// Where queue.json / presets.json live (`--store-dir <path>` overrides, a debug aid).
     @ObservationIgnored let storeDirectory: URL
@@ -67,11 +69,10 @@ final class AppModel: ProbeSink {
     /// Restores the persisted queue. Running state is not restored: the user starts the queue.
     private func restoreQueue() {
         guard let snapshot = queueStore.load() else { return }
-        let restored = QueueRestore.restore(snapshot, sourceExists: { FileManager.default.fileExists(atPath: $0) })
+        // A job that was running comes back waiting; the `.part` a killed process leaves behind is removed.
+        let restored = LaunchRecovery.recover(snapshot, sourceExists: { FileManager.default.fileExists(atPath: $0) }).jobs
         var probes: [ProbeScheduler.Item] = []
         for r in restored {
-            // The engine leaves no `.part` after an interrupted run, but a killed process can; remove exactly that file.
-            if let out = r.interruptedOutput { StaleOutput.removePart(forOutput: out) }
             let job = Job(restored: r, library: presets)
             jobs.append(job)
             if r.needsProbe { probes.append(.init(id: job.id, url: job.url)) }
@@ -230,7 +231,8 @@ final class AppModel: ProbeSink {
             case .failure(let error):
                 if job.state == .queued || job.state == .probing || job.state == .waiting {
                     job.state = .refused
-                    job.reason = Plain.probeFailure(error)
+                    job.reason = Plain.probeFailure(error, sourcePath: job.url.path,
+                                                    sourceExists: FileManager.default.fileExists(atPath: job.url.path))
                 }
             }
             scheduleSave()
@@ -301,15 +303,21 @@ final class AppModel: ProbeSink {
         let recipe = job.recipe
         let destination = job.plannedOutput
         job.outputURL = destination
-        scheduleSave()
+        job.events = []
+        job.measuredBitrateMbps = nil
+        // Written NOW, not debounced: if the process is killed, queue.json must already say "running" and name the
+        // output, so the next launch can remove the `.part` this run leaves behind.
+        saveNow()
         let duration = job.report?.duration ?? 0
+        let log = EventCollector()
         runningTask = Task {
             do {
                 // `overwrite` is never requested: an existing file is a typed error.
                 let result = try await Pipeline.convert(url: url, recipe: recipe, destination: destination,
-                                                        overwrite: false) { fraction in
+                                                        overwrite: false, progress: { fraction in
                     Task { @MainActor in AppModel.shared.updateProgress(job, fraction) }
-                }
+                }, events: { log.add($0) })
+                job.events = Diagnostics.bounded(log.events)
                 finish(job, result: result, duration: duration)
             } catch {
                 if isTerminating {
@@ -318,9 +326,12 @@ final class AppModel: ProbeSink {
                     job.progress = 0
                     job.realtime = nil
                     job.secondsLeft = nil
+                    job.events = []
                 } else {
                     job.state = .failed
-                    job.reason = Plain.convertFailure(error)
+                    job.reason = Plain.convertFailure(error, sourcePath: url.path,
+                                                      sourceExists: FileManager.default.fileExists(atPath: url.path))
+                    job.events = Diagnostics.bounded(log.events)
                 }
                 job.outputURL = nil
             }
@@ -376,6 +387,7 @@ final class AppModel: ProbeSink {
         job.conformDuplicated = result.conformDuplicated
         job.videoCopied = result.videoCopied
         job.audioTranscoded = result.audioTranscoded
+        job.measuredBitrateMbps = result.measuredBitrateMbps
         job.outputURL = result.outputURL
         job.secondsLeft = nil
         if let started = job.startedAt, duration > 0 {
@@ -462,6 +474,7 @@ final class AppModel: ProbeSink {
         edit { j in
             j.settings.copyVideo = false
             j.settings.codec = codec
+            if codec.isProRes { j.settings.bitrateMbps = nil; j.settings.keyframeIntervalSeconds = nil }   // ProRes has no rate control
             if !codec.isAllowed(in: j.settings.container) { j.settings.container = .mov }
         }
     }
@@ -484,6 +497,8 @@ final class AppModel: ProbeSink {
             j.settings.conformFPS = nil
             j.settings.geometry = GeometrySettings()
             j.settings.colorTags = ColorTags()
+            j.settings.bitrateMbps = nil
+            j.settings.keyframeIntervalSeconds = nil
             if case .aac = j.settings.audio { j.settings.audio = .passthrough }
         }
     }
@@ -499,6 +514,38 @@ final class AppModel: ProbeSink {
         j.trim = t
         scheduleSave()
     }
+    /// Mb/s; nil = auto. Only H.264 / HEVC re-encodes have it (the inspector hides the field otherwise).
+    func setBitrate(_ mbps: Double?) {
+        edit { j in if j.settings.hasRateControl { j.settings.bitrateMbps = mbps } }
+    }
+    /// Seconds; nil = auto.
+    func setKeyframeInterval(_ seconds: Double?) {
+        edit { j in if j.settings.hasRateControl { j.settings.keyframeIntervalSeconds = seconds } }
+    }
+
+    // MARK: Diagnostics
+
+    var diagnosticsJob: Job? { diagnosticsJobID.flatMap { id in jobs.first { $0.id == id } } }
+
+    func openDiagnostics(_ job: Job) {
+        guard job.state == .done || job.state == .failed else { return }
+        diagnosticsJobID = job.id
+    }
+
+    func closeDiagnostics() { diagnosticsJobID = nil }
+
+    func copyDiagnostics(_ job: Job) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Diagnostics.text(job.diagnosticsInput), forType: .string)
+    }
+
+    /// Retry from the sheet: the same action as the card's Retry button, then the sheet closes.
+    func retryFromDiagnostics(_ job: Job) {
+        guard job.state == .failed else { return }
+        closeDiagnostics()
+        requeue(job)
+    }
+
     func setColor(primaries: String??, transfer: String??, matrix: String??) {
         edit { j in
             if let p = primaries { j.settings.colorTags.primaries = p }
@@ -583,4 +630,12 @@ final class AppModel: ProbeSink {
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? nil : name
     }
+}
+
+/// Collects the engine's events of one run (the engine calls from its own queues).
+final class EventCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [PipelineEvent] = []
+    func add(_ e: PipelineEvent) { lock.lock(); stored.append(e); lock.unlock() }
+    var events: [PipelineEvent] { lock.lock(); defer { lock.unlock() }; return stored }
 }

@@ -40,7 +40,10 @@ public struct Preset: Codable, Identifiable, Equatable, Sendable {
     public static func subtitle(for s: JobSettings) -> String {
         let g = s.geometry
         let size = GeometryRules.label(g, sourceWidth: nil, sourceHeight: nil)
-        return "\(s.container.label) · \(s.codec.streamFact) · \(size)"
+        var text = "\(s.container.label) · \(s.codec.streamFact) · \(size)"
+        if let b = RateFields.fixedBitrateTag(s) { text += " · " + b }
+        if let k = RateFields.fixedKeyframeTag(s) { text += " · " + k }
+        return text
     }
 }
 

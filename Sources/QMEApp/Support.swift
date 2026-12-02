@@ -32,6 +32,8 @@ enum Fmt {
         if p == (kCVImageBufferColorPrimaries_ITU_R_709_2 as String) { return "bt709" }
         if p == (kCVImageBufferColorPrimaries_P3_D65 as String) { return "p3" }
         if p == (kCVImageBufferColorPrimaries_ITU_R_2020 as String) { return "bt2020" }
+        if p == (kCVImageBufferColorPrimaries_SMPTE_C as String) { return "smpte-c" }
+        if p == (kCVImageBufferColorPrimaries_EBU_3213 as String) { return "ebu-3213" }
         return p.lowercased()
     }
     static func realtime(_ v: Double) -> String { String(format: "%.1f× realtime", v) }
@@ -167,30 +169,5 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource {
     nonisolated func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { MainActor.assumeIsolated { items.count } }
     nonisolated func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
         MainActor.assumeIsolated { items[index] }
-    }
-}
-
-// MARK: - Errors in plain language
-
-enum Plain {
-    static func probeFailure(_ error: Error) -> String {
-        if let e = error as? ProbeError {
-            switch e {
-            case .unsupportedContainer(let ext): return "“.\(ext)” files are not supported in this version. Nothing will be written."
-            case .noVideoTrack: return "No video track found in this file. Nothing will be written."
-            case .unreadableAsset(let m): return "macOS cannot read this file (\(m)). Nothing will be written."
-            }
-        }
-        return "Could not inspect this file: \(error.localizedDescription)"
-    }
-    static func refusal(_ report: ProbeReport) -> String {
-        if report.warnings.contains(where: { $0.hasPrefix("HDR") }) {
-            return "HDR source — not supported in this version. Nothing will be written."
-        }
-        return (report.warnings.first ?? "Not supported in this version") + ". Nothing will be written."
-    }
-    static func convertFailure(_ error: Error) -> String {
-        if let e = error as? PipelineError, e == .cancelled { return "Cancelled. Nothing was written." }
-        return error.localizedDescription
     }
 }

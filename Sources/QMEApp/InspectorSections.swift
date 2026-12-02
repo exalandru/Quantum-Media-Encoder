@@ -52,13 +52,34 @@ struct InspectorSections: View {
             }
             .disabled(locked).opacity(locked ? 0.5 : 1)
             if s.copyVideo {
-                Hint("The source \(job.report?.videoCodecName ?? "video") stream is copied bit for bit: only the container changes. Size, crop, colour and frame rate stay as the source.")
-            } else {
                 HStack(spacing: Theme.s2) {
-                    FieldLabel(title: "Bitrate (Mb/s)") { DisabledField(text: "auto") }
-                    FieldLabel(title: "Keyframe every") { DisabledField(text: "auto") }
+                    FieldLabel(title: "Bitrate (Mb/s)") { DisabledField(text: "copy") }
+                    FieldLabel(title: "Keyframe every (s)") { DisabledField(text: "copy") }
                 }
-                Hint("Rate control arrives with the next engine phase.")
+                Hint("The source \(job.report?.videoCodecName ?? "video") stream is copied bit for bit: only the container changes. Size, crop, colour, frame rate, bitrate and keyframes stay as the source.")
+            } else {
+                if s.codec.isProRes {
+                    Hint(RateFields.proResHint)
+                } else {
+                    HStack(spacing: Theme.s2) {
+                        FieldLabel(title: "Bitrate (Mb/s)") {
+                            RateNumField(placeholder: job.bitratePlaceholder, value: s.bitrateMbps) { model.setBitrate($0) }
+                        }
+                        FieldLabel(title: "Keyframe every (s)") {
+                            RateNumField(placeholder: RateFields.keyframePlaceholder, value: s.keyframeIntervalSeconds) { model.setKeyframeInterval($0) }
+                        }
+                    }
+                    .disabled(locked).opacity(locked ? 0.5 : 1)
+                    if let issue = job.issues.first(where: \.isRate), !multi {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle").font(Theme.icon(Theme.iconS, .semibold))
+                            Text(issue.message).font(Theme.fontXS()).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(Theme.down)
+                    } else {
+                        Hint("Leave a field empty for auto: the grey number is what will be written for this job's output size and frame rate.")
+                    }
+                }
                 Hint("Encoder input: \(s.codec.pixelFormatFact), \(s.codec.candidatePixelFormats.first?.range ?? "video") range — fixed by the codec, not a choice. Checked on this Mac at encode time.")
             }
         }
@@ -165,10 +186,9 @@ struct InspectorSections: View {
 
     private var colourSummary: String {
         let t = s.colorTags
-        if !job.assumedColorFields.isEmpty {
+        if let assumed = AssumedColorText.summary(report: job.report, declared: t) {
             // The engine will ASSUME these fields: never say "from source" for them.
-            let range = job.report?.range == "full" ? "pc" : "tv"
-            return "assumed bt709 · \(range)"
+            return assumed
         }
         if !t.hasAny { return "from source" + (job.effectiveColorSummary.map { " · \($0)" } ?? "") }
         let tags = [t.primaries.map(Fmt.shortPrimaries), t.transfer == nil ? nil : "transfer", t.matrix == nil ? nil : "matrix"]
@@ -228,7 +248,7 @@ struct InspectorSections: View {
                         .disabled(locked).opacity(locked ? 0.5 : 1)
                 }
             }
-            if let issue = job.issues.first(where: { !$0.isTrim }), !multi {
+            if let issue = job.issues.first(where: { !$0.isTrim && !$0.isRate }), !multi {
                 Text(issue.message).font(Theme.fontXS()).foregroundStyle(Theme.down).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -258,6 +278,30 @@ struct InspectorSections: View {
 
     private static let copyID = "copy-video"
     private static let codecOrder: [OutputCodec] = [.h264, .hevc, .proRes422HQ, .proRes4444, .proRes4444XQ]
+}
+
+/// A numeric field for an optional Double: empty = nil (auto). Keeps its own text so "10." survives while typing.
+struct RateNumField: View {
+    let placeholder: String
+    let value: Double?
+    let commit: (Double?) -> Void
+    @State private var text = ""
+
+    private var asEntry: RateFields.Entry { value.map { .value($0) } ?? .auto }
+
+    var body: some View {
+        NumField(placeholder: placeholder, text: $text)
+            .onAppear { text = RateFields.text(value) }
+            .onChange(of: text) { _, t in
+                let entry = RateFields.parse(t)
+                if entry != .invalid, entry != asEntry {
+                    if case .value(let v) = entry { commit(v) } else { commit(nil) }
+                }
+            }
+            .onChange(of: value) { _, _ in
+                if RateFields.parse(text) != asEntry { text = RateFields.text(value) }
+            }
+    }
 }
 
 struct Hint: View {

@@ -37,6 +37,9 @@ final class Job: Identifiable {
     var conformDuplicated: Int?
     var videoCopied = false
     var audioTranscoded = false
+    var measuredBitrateMbps: Double?
+    /// The engine's events of the last run (persisted, bounded). Empty until the job has run.
+    var events: [PipelineEvent] = []
 
     init(url: URL, preset: Preset, destinationFolder: URL? = nil) {
         self.id = UUID()
@@ -71,6 +74,8 @@ final class Job: Identifiable {
         self.conformDuplicated = s.conformDuplicated
         self.videoCopied = s.videoCopied ?? false
         self.audioTranscoded = s.audioTranscoded ?? false
+        self.measuredBitrateMbps = s.measuredBitrateMbps
+        self.events = s.events ?? []
         if s.state == .done { progress = 1 }
     }
 
@@ -79,7 +84,8 @@ final class Job: Identifiable {
                   settings: settings, destinationPath: destinationFolder?.path, state: state, reason: reason,
                   framesVerified: framesVerified, outputPath: outputURL?.path, outputBytes: outputBytes, realtime: realtime,
                   trim: trim, conformDropped: conformDropped, conformDuplicated: conformDuplicated,
-                  videoCopied: videoCopied, audioTranscoded: audioTranscoded)
+                  videoCopied: videoCopied, audioTranscoded: audioTranscoded,
+                  measuredBitrateMbps: measuredBitrateMbps, events: events.isEmpty ? nil : Diagnostics.bounded(events))
     }
 
     var presetLabel: String { presetDeleted ? presetName + " (deleted)" : presetName }
@@ -114,30 +120,31 @@ final class Job: Identifiable {
     var name: String { url.lastPathComponent }
     var durationSeconds: Double? { report?.duration }
 
-    /// Colour fields the engine will assume as BT.709 for this job: missing in the
-    /// source (probe, HD only) and not declared by the job's settings.
-    var assumedColorFields: [String] {
-        guard let r = report else { return [] }
-        let t = settings.colorTags
-        return r.assumedColorFields.filter { field in
-            switch field {
-            case "primaries": return t.primaries == nil
-            case "transfer": return t.transfer == nil
-            case "matrix": return t.matrix == nil
-            default: return true
-            }
-        }
-    }
+    /// Colour fields the engine will assume: missing in the source and not declared by the job's settings.
+    var assumedColorFields: [String] { AssumedColorText.fields(report: report, declared: settings.colorTags) }
 
-    /// Effective colour tags written to the output: recipe override, else the
-    /// source's own, else BT.709 when the engine assumes it.
+    /// "assumed BT.601" / "assumed BT.709" from what the probe assumed (nil when nothing is).
+    var assumedTagText: String? { AssumedColorText.tag(report: report, declared: settings.colorTags) }
+
+    /// Effective colour tags written to the output: recipe override, else the source's own, else what the
+    /// engine assumes (per the probe: BT.709 for HD, BT.601 for SD).
     var effectiveColorSummary: String? {
         guard let r = report else { return nil }
-        let assumedPrimaries = assumedColorFields.contains("primaries")
-            ? kCVImageBufferColorPrimaries_ITU_R_709_2 as String : nil
-        let p = settings.colorTags.primaries ?? r.primaries ?? assumedPrimaries
+        let p = settings.colorTags.primaries ?? r.primaries ?? AssumedColorText.assumedPrimaries(report: r, declared: settings.colorTags)
         guard let p else { return nil }
         return "\(Fmt.shortPrimaries(p)) · \(r.range == "full" ? "pc" : "tv")"
+    }
+
+    /// Placeholders of the Bitrate / Keyframe fields: the engine's AUTO values for this job's output.
+    var bitratePlaceholder: String {
+        RateFields.bitratePlaceholder(settings: settings, sourceWidth: report?.width, sourceHeight: report?.height, sourceFPS: report?.fps)
+    }
+
+    var diagnosticsInput: Diagnostics.Input {
+        Diagnostics.Input(fileName: name, sourcePath: url.path, presetName: presetLabel + (isModified ? " (modified)" : ""),
+                          settings: settings, state: state, reason: reason, events: events,
+                          appVersion: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev",
+                          osVersion: Diagnostics.osVersionText(ProcessInfo.processInfo.operatingSystemVersion))
     }
 
     var plannedOutput: URL {

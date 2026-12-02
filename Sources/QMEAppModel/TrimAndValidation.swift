@@ -116,10 +116,22 @@ public enum JobIssue: Equatable, Sendable {
     case copyWithColour
     case copyWithConform
     case conformRateUnsupported(Double)
+    case bitrateOutOfRange(Double)
+    case keyframeOutOfRange(Double)
+    case copyWithRateControl
+    case proResWithRateControl
 
     public var isTrim: Bool {
         switch self {
         case .trimStartNegative, .trimNotBeforeOut, .trimOutPastEnd: true
+        default: false
+        }
+    }
+
+    /// Belongs to the Video section's Bitrate / Keyframe fields.
+    public var isRate: Bool {
+        switch self {
+        case .bitrateOutOfRange, .keyframeOutOfRange, .copyWithRateControl, .proResWithRateControl: true
         default: false
         }
     }
@@ -144,7 +156,15 @@ public enum JobIssue: Equatable, Sendable {
         case .copyWithConform:
             "Copy video cannot change the frame rate."
         case .conformRateUnsupported(let f):
-            "\(f) fps is not a supported frame rate."
+            "\(Readable.fps(f)) is not a supported frame rate."
+        case .bitrateOutOfRange(let b):
+            "Bitrate \(Readable.mbps(b)) is outside \(RateFields.text(RateControl.bitrateRangeMbps.lowerBound))–\(Readable.mbps(RateControl.bitrateRangeMbps.upperBound)). Clear the field for auto."
+        case .keyframeOutOfRange(let k):
+            "Keyframe interval \(RateFields.text(k)) s is outside \(RateFields.text(RateControl.keyframeRangeSeconds.lowerBound))–\(RateFields.text(RateControl.keyframeRangeSeconds.upperBound)) s. Clear the field for auto."
+        case .copyWithRateControl:
+            "Copy video has no bitrate or keyframe setting. Clear them or pick a codec."
+        case .proResWithRateControl:
+            "ProRes has a fixed data rate: it takes no bitrate or keyframe setting."
         }
     }
 
@@ -159,7 +179,11 @@ public enum JobIssue: Equatable, Sendable {
         case .copyWithGeometry: "copy video + size/crop"
         case .copyWithColour: "copy video + colour"
         case .copyWithConform: "copy video + frame rate"
-        case .conformRateUnsupported(let f): "\(f) fps unsupported"
+        case .conformRateUnsupported(let f): "\(Readable.fps(f)) unsupported"
+        case .bitrateOutOfRange(let b): "bitrate \(Readable.mbps(b)) out of range"
+        case .keyframeOutOfRange(let k): "keyframe \(RateFields.text(k)) s out of range"
+        case .copyWithRateControl: "copy video + bitrate"
+        case .proResWithRateControl: "ProRes + bitrate"
         }
     }
 }
@@ -194,6 +218,14 @@ public enum JobValidation {
             if s.conformFPS != nil { out.append(.copyWithConform) }
         }
         if let f = s.conformFPS, ConformRate(fps: f) == nil { out.append(.conformRateUnsupported(f)) }
+        if s.bitrateMbps != nil || s.keyframeIntervalSeconds != nil {
+            if s.copyVideo { out.append(.copyWithRateControl) }
+            else if s.codec.isProRes { out.append(.proResWithRateControl) }
+            else {
+                if let b = s.bitrateMbps, !(b.isFinite && RateControl.bitrateRangeMbps.contains(b)) { out.append(.bitrateOutOfRange(b)) }
+                if let k = s.keyframeIntervalSeconds, !(k.isFinite && RateControl.keyframeRangeSeconds.contains(k)) { out.append(.keyframeOutOfRange(k)) }
+            }
+        }
         return out
     }
 }
@@ -217,7 +249,7 @@ public enum FrameRates {
     public static let defaultRate = 30.0
 
     public static func label(_ fps: Double) -> String {
-        all.first { abs($0.value - fps) <= 0.0005 }?.label ?? String(fps)
+        all.first { abs($0.value - fps) <= 0.0005 }?.label ?? Readable.fps(fps).replacingOccurrences(of: " fps", with: "")
     }
 }
 
@@ -245,12 +277,14 @@ public enum CardFacts {
         case .passthrough: if s.copyVideo { tags.append("audio copy") }
         case .none: tags.append("no audio")
         }
+        if let b = RateFields.fixedBitrateTag(s) { tags.append(b) }
+        if let k = RateFields.fixedKeyframeTag(s) { tags.append(k) }
         return tags
     }
 
     /// Facts of a finished job. `written` = frames written; conform counts as reported by the engine.
     public static func finishedTags(settings s: JobSettings, written: Int?, dropped: Int?, duplicated: Int?,
-                                    videoCopied: Bool) -> [String] {
+                                    videoCopied: Bool, measuredBitrateMbps: Double? = nil) -> [String] {
         var tags: [String] = []
         guard let n = written else { return tags }
         if videoCopied {
@@ -265,6 +299,8 @@ public enum CardFacts {
             tags.append("\(n)/\(n) frames verified")
         }
         if case .aac(let b) = s.audio { tags.append("AAC \(b / 1000)k") }
+        // H.264 / HEVC re-encodes only: what the finished file measures (a copy or ProRes has no such number).
+        if !videoCopied, !s.copyVideo, !s.codec.isProRes, let m = RateFields.measuredBitrateTag(measuredBitrateMbps) { tags.append(m) }
         return tags
     }
 

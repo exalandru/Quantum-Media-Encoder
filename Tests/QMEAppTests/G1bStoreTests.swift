@@ -56,7 +56,7 @@ final class QueueStoreTests: XCTestCase {
         let r = QueueRestore.restore(QueueSnapshot(jobs: [stored(.waiting), stored(.running, output: "/d/o.mov")]),
                                      sourceExists: { _ in false })
         XCTAssertEqual(r.map(\.job.state), [.failed, .failed])
-        XCTAssertEqual(r[0].job.reason, "Source file is missing")
+        XCTAssertEqual(r[0].job.reason, Plain.missingSource(path: "/src/a.mov"))
         XCTAssertFalse(r[0].needsProbe)
         XCTAssertEqual(r[1].interruptedOutput, "/d/o.mov", "a stale part is cleaned even when the source is gone")
     }

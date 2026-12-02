@@ -38,16 +38,24 @@ public struct JobSettings: Codable, Equatable, Sendable {
     public var conformFPS: Double?
     /// Copy the compressed video untouched (rewrap). `codec` is then ignored by the engine.
     public var copyVideo: Bool
+    /// H.264 / HEVC average bitrate in Mb/s; nil = auto (the engine's `RateControl.autoBitrateMbps`).
+    public var bitrateMbps: Double?
+    /// H.264 / HEVC maximum key-frame interval in seconds; nil = auto.
+    public var keyframeIntervalSeconds: Double?
 
     public init(codec: OutputCodec, container: OutputContainer, audio: AudioMode = .passthrough,
                 colorTags: ColorTags = ColorTags(), geometry: GeometrySettings = GeometrySettings(),
-                conformFPS: Double? = nil, copyVideo: Bool = false) {
+                conformFPS: Double? = nil, copyVideo: Bool = false,
+                bitrateMbps: Double? = nil, keyframeIntervalSeconds: Double? = nil) {
         self.codec = codec; self.container = container; self.audio = audio
         self.colorTags = colorTags; self.geometry = geometry
         self.conformFPS = conformFPS; self.copyVideo = copyVideo
+        self.bitrateMbps = bitrateMbps; self.keyframeIntervalSeconds = keyframeIntervalSeconds
     }
 
-    private enum CodingKeys: String, CodingKey { case codec, container, audio, colorTags, geometry, conformFPS, copyVideo }
+    private enum CodingKeys: String, CodingKey {
+        case codec, container, audio, colorTags, geometry, conformFPS, copyVideo, bitrateMbps, keyframeIntervalSeconds
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,7 +66,12 @@ public struct JobSettings: Codable, Equatable, Sendable {
         geometry = try c.decodeIfPresent(GeometrySettings.self, forKey: .geometry) ?? GeometrySettings()
         conformFPS = try c.decodeIfPresent(Double.self, forKey: .conformFPS)
         copyVideo = try c.decodeIfPresent(Bool.self, forKey: .copyVideo) ?? false
+        bitrateMbps = try c.decodeIfPresent(Double.self, forKey: .bitrateMbps)
+        keyframeIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .keyframeIntervalSeconds)
     }
+
+    /// Rate control applies to H.264 / HEVC re-encodes only (ProRes has a fixed data rate, a copy has none).
+    public var hasRateControl: Bool { !copyVideo && !codec.isProRes }
 
     /// The engine recipe. The source size is needed to fill an empty width/height; without it
     /// (not probed yet) a half-empty size cannot be resolved and no size is sent.
@@ -84,7 +97,8 @@ public struct JobSettings: Codable, Equatable, Sendable {
             if let w = g.width ?? cw, let h = g.height ?? ch { size = OutputSize(width: w, height: h) }
         }
         return Recipe(container: container, codec: codec, audio: audio, colorTags: colorTags,
-                      conformFPS: conformFPS, crop: crop, size: size, fit: g.fit, trim: cut)
+                      conformFPS: conformFPS, crop: crop, size: size, fit: g.fit, trim: cut,
+                      bitrateMbps: bitrateMbps, keyframeIntervalSeconds: keyframeIntervalSeconds)
     }
 }
 

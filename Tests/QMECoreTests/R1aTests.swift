@@ -4,6 +4,33 @@ import CoreMedia
 import CoreVideo
 @testable import QMECore
 
+/// Presented AAC sample count from the COMPRESSED packets: sum of the packets' frames minus the start/end trims the
+/// reader attaches. Deterministic. The PCM-decoded count of an AAC file is NOT: measured on aac-zero-editlist.mp4 with
+/// 300 identical read-only loops, AVAssetReader's PCM output has 193,024 samples 276 times and 192,512 (one 512-sample
+/// half-packet less) 24 times, with the same file, same range, no writer involved.
+enum R1aAudio {
+    static func presentedSamples(_ track: AVAssetTrack, in asset: AVAsset) async throws -> Int {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        guard reader.startReading() else { throw PipelineError.readerFailed("cannot read packets") }
+        var total = 0
+        func samples(_ key: CFString, _ b: CMSampleBuffer) -> Int {
+            guard let v = CMGetAttachment(b, key: key, attachmentModeOut: nil) else { return 0 }
+            let t = CMTimeMakeFromDictionary(unsafeDowncast(v as AnyObject, to: CFDictionary.self))
+            return t.isValid ? Int(t.value) : 0
+        }
+        while let b = output.copyNextSampleBuffer() {
+            let packets = CMSampleBufferGetNumSamples(b)
+            guard packets > 0, let fd = CMSampleBufferGetFormatDescription(b),
+                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fd)?.pointee else { continue }
+            let n = packets * Int(asbd.mFramesPerPacket)
+            total += n - samples(kCMSampleBufferAttachmentKey_TrimDurationAtStart, b) - samples(kCMSampleBufferAttachmentKey_TrimDurationAtEnd, b)
+        }
+        return total
+    }
+}
+
 /// R1a engine fixes. Item 1: AAC audio copy of a file without an explicit audio edit list.
 final class R1aAudioPrimingTests: XCTestCase {
     private var dir: URL!
@@ -50,7 +77,7 @@ final class R1aAudioPrimingTests: XCTestCase {
     private func decodedFrames(_ url: URL) async throws -> (frames: Int, rate: Double) {
         let asset = AVURLAsset(url: url)
         let track = try await asset.loadTracks(withMediaType: .audio).first!
-        return try AudioPlanner.decodedFrameCount(of: track, in: asset)
+        return (try await R1aAudio.presentedSamples(track, in: asset), 0)
     }
 
     /// Source and copy must present the same sound at the same time against the picture.
@@ -675,7 +702,7 @@ final class R1aRemuxAudioTests: XCTestCase {
         let asset = AVURLAsset(url: url)
         let track = try await asset.loadTracks(withMediaType: .audio).first!
         let range = try await track.load(.timeRange)
-        return (try AudioPlanner.decodedFrameCount(of: track, in: asset).frames, range.duration.seconds)
+        return (try await R1aAudio.presentedSamples(track, in: asset), range.duration.seconds)
     }
 
     private func check(_ fixture: String, container: OutputContainer, trim: (Double, Double)?,

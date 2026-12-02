@@ -22,10 +22,11 @@ struct MainView: View {
         }
         .background(Theme.bg)
         // Mockup: the window behind the sheet stays legible, lightly blurred (CSS blur 3px).
-        .blur(radius: model.importSheet == nil && !model.presetManagerOpen ? 0 : Theme.sheetBackdropBlur)
+        .blur(radius: model.importSheet == nil && !model.presetManagerOpen && model.diagnosticsJob == nil ? 0 : Theme.sheetBackdropBlur)
         .ignoresSafeArea()
         .overlay { importOverlay }
         .overlay { presetManagerOverlay }
+        .overlay { diagnosticsOverlay }
     }
 
     /// The sheet hangs under the toolbar; the window behind it is dimmed and blurred and cannot be clicked.
@@ -43,6 +44,18 @@ struct MainView: View {
 }
 
 extension MainView {
+    @ViewBuilder var diagnosticsOverlay: some View {
+        if let job = model.diagnosticsJob {
+            ZStack(alignment: .top) {
+                Rectangle().fill(Theme.sheetBackdrop).contentShape(Rectangle()).onTapGesture {}
+                DiagnosticsView(model: model, job: job)
+                    .padding(.top, Theme.toolbarH)
+            }
+            .ignoresSafeArea()
+            .transition(.opacity)
+        }
+    }
+
     @ViewBuilder var presetManagerOverlay: some View {
         if model.presetManagerOpen {
             ZStack(alignment: .top) {

@@ -76,10 +76,11 @@ struct JobCard: View {
             case .queued, .probing, .waiting, .refused:
                 IconButton(symbol: "xmark", kind: .row, danger: true, help: "Remove") { model.remove(job) }
             case .failed:
-                IconButton(symbol: "doc.text.magnifyingglass", kind: .row, help: "Diagnostics — Coming soon", enabled: false) {}
+                IconButton(symbol: "doc.text.magnifyingglass", kind: .row, help: "Diagnostics") { model.openDiagnostics(job) }
                 IconButton(symbol: "arrow.clockwise", kind: .row, help: "Retry") { model.requeue(job) }
                 IconButton(symbol: "xmark", kind: .row, danger: true, help: "Remove") { model.remove(job) }
             case .done:
+                IconButton(symbol: "doc.text.magnifyingglass", kind: .row, help: "Diagnostics") { model.openDiagnostics(job) }
                 IconButton(symbol: "arrow.up.right.square", kind: .row, help: "Show in Finder") { model.showInFinder(job) }
                 IconButton(symbol: "arrow.clockwise", kind: .row, help: "Encode again") { model.requeue(job) }
                 IconButton(symbol: "xmark", kind: .row, danger: true, help: "Remove") { model.remove(job) }
@@ -123,8 +124,8 @@ struct JobCard: View {
         }
     }
 
-    /// The source had no colour tags (HD): the engine tags the output BT.709 on purpose.
-    static let assumedTag = Tag(text: "assumed BT.709", style: .warn, mono: true)
+    /// The source had no colour tags: the engine tags the output on purpose (BT.709 HD, BT.601 SD, per the probe).
+    static func assumedTag(_ text: String) -> Tag { Tag(text: text, style: .warn, mono: true) }
 
     private var metaTags: [Tag]? {
         switch job.state {
@@ -140,18 +141,19 @@ struct JobCard: View {
             var t = CardFacts.waitingTags(settings: job.settings, trim: job.trim, duration: job.report?.duration)
                 .map { Tag(text: $0, mono: true) }
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
-            if !job.assumedColorFields.isEmpty { t.append(Self.assumedTag) }
+            if let text = job.assumedTagText { t.append(Self.assumedTag(text)) }
             return t
         case .done:
             var t: [Tag] = []
             let facts = CardFacts.finishedTags(settings: job.settings, written: job.framesVerified, dropped: job.conformDropped,
-                                               duplicated: job.conformDuplicated, videoCopied: job.videoCopied)
+                                               duplicated: job.conformDuplicated, videoCopied: job.videoCopied,
+                                               measuredBitrateMbps: job.measuredBitrateMbps)
             for (i, text) in facts.enumerated() {
                 let verified = text.hasSuffix("frames verified") || text.hasSuffix("frames identical")
                 t.append(Tag(text: text, style: verified && i == 0 ? .live : .plain, mono: true))
             }
             if let c = job.effectiveColorSummary { t.append(Tag(text: c, mono: true)) }
-            if !job.assumedColorFields.isEmpty { t.append(Self.assumedTag) }
+            if let text = job.assumedTagText { t.append(Self.assumedTag(text)) }
             if let b = job.outputBytes { t.append(Tag(text: Fmt.bytes(b), mono: true)) }
             if let rt = job.realtime { t.append(Tag(text: Fmt.realtime(rt), mono: true)) }
             return t

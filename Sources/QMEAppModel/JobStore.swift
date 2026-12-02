@@ -1,4 +1,5 @@
 import Foundation
+import QMECore
 
 /// One job as written to `queue.json`. Probe reports and thumbnails are NOT stored (re-derived at launch).
 public struct StoredJob: Codable, Equatable, Sendable {
@@ -22,18 +23,24 @@ public struct StoredJob: Codable, Equatable, Sendable {
     public var conformDuplicated: Int?
     public var videoCopied: Bool?
     public var audioTranscoded: Bool?
+    /// Measured on the finished file (H.264 / HEVC): average video bitrate in Mb/s.
+    public var measuredBitrateMbps: Double?
+    /// The engine's events of the LAST run (bounded by `Diagnostics.eventCap`). Absent in older files.
+    public var events: [PipelineEvent]?
 
     public init(id: UUID, sourcePath: String, presetID: String, presetName: String, presetBaseline: JobSettings,
                 settings: JobSettings, destinationPath: String? = nil, state: JobState, reason: String? = nil,
                 framesVerified: Int? = nil, outputPath: String? = nil, outputBytes: Int64? = nil, realtime: Double? = nil,
                 trim: TrimRange? = nil, conformDropped: Int? = nil, conformDuplicated: Int? = nil,
-                videoCopied: Bool? = nil, audioTranscoded: Bool? = nil) {
+                videoCopied: Bool? = nil, audioTranscoded: Bool? = nil,
+                measuredBitrateMbps: Double? = nil, events: [PipelineEvent]? = nil) {
         self.id = id; self.sourcePath = sourcePath; self.presetID = presetID; self.presetName = presetName
         self.presetBaseline = presetBaseline; self.settings = settings; self.destinationPath = destinationPath
         self.state = state; self.reason = reason; self.framesVerified = framesVerified
         self.outputPath = outputPath; self.outputBytes = outputBytes; self.realtime = realtime
         self.trim = trim; self.conformDropped = conformDropped; self.conformDuplicated = conformDuplicated
         self.videoCopied = videoCopied; self.audioTranscoded = audioTranscoded
+        self.measuredBitrateMbps = measuredBitrateMbps; self.events = events
     }
 }
 
@@ -53,6 +60,8 @@ public struct RestoredJob: Equatable, Sendable {
 
 public enum QueueRestore {
     public static let missingSource = "Source file is missing"
+    /// Reason of an unfinished job whose source is gone: says what and where.
+    public static func missingSourceReason(path: String) -> String { Plain.missingSource(path: path) }
 
     /// Restore-state mapping. Queue running state is never restored; the user starts the queue.
     /// - running / probing / queued → waiting (re-probed); the run's output path is dropped.
@@ -68,12 +77,13 @@ public enum QueueRestore {
                 if stored.state == .running { interrupted = stored.outputPath }
                 job.outputPath = nil
                 job.realtime = nil
+                job.events = nil          // a run that never finished has no log worth keeping
                 if exists {
                     job.state = .waiting
                     job.reason = nil
                 } else {
                     job.state = .failed
-                    job.reason = missingSource
+                    job.reason = missingSourceReason(path: stored.sourcePath)
                 }
             case .done, .failed, .refused:
                 break
@@ -99,6 +109,31 @@ public enum StaleOutput {
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: partPath, isDirectory: &isDir), !isDir.boolValue else { return false }
         return (try? fm.removeItem(atPath: partPath)) != nil
+    }
+}
+
+/// What happens at launch to a queue that was left mid-run (quit, crash, `kill -9`).
+public enum LaunchRecovery {
+    /// Removes the engine's `.part` of every job that was `running` when the file was written. Returns the paths
+    /// removed. Nothing else is touched: a final file, another extension or a `.part` of a job that was only
+    /// waiting stays where it is.
+    @discardableResult
+    public static func removeInterruptedParts(_ restored: [RestoredJob], fileManager: FileManager = .default) -> [String] {
+        var removed: [String] = []
+        for r in restored {
+            guard let out = r.interruptedOutput else { continue }
+            let part = StaleOutput.partPath(forOutput: out)
+            if StaleOutput.removePart(forOutput: out, fileManager: fileManager) { removed.append(part) }
+        }
+        return removed
+    }
+
+    /// Restore + clean-up in one step, as the app does at launch. The queue never starts by itself: restored
+    /// jobs are `waiting` (or `failed` when their source is gone), never `running`.
+    public static func recover(_ snapshot: QueueSnapshot, sourceExists: (String) -> Bool,
+                               fileManager: FileManager = .default) -> (jobs: [RestoredJob], removedParts: [String]) {
+        let jobs = QueueRestore.restore(snapshot, sourceExists: sourceExists)
+        return (jobs, removeInterruptedParts(jobs, fileManager: fileManager))
     }
 }
 

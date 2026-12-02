@@ -135,7 +135,7 @@ struct InspectorView: View {
                                          FrameGrid.frameCount(start: t.start, end: t.end, fps: job.gridFPS)), mono: true)
                     }
                     Tag(text: job.effectiveColorSummary ?? "colour: undeclared", mono: true)
-                    if !job.assumedColorFields.isEmpty { JobCard.assumedTag }
+                    if let text = job.assumedTagText { JobCard.assumedTag(text) }
                 }
                 switch job.settings.audio {
                 case .passthrough: Tag(text: "audio copy", mono: true)
