@@ -61,8 +61,6 @@ struct PresetManagerView: View {
             .buttonStyle(QMEButtonStyle())
             .disabled(model.selectedJobs.isEmpty)
             .help("Save the settings of the selected job as a preset")
-            Button("Import…") {}.buttonStyle(QMEButtonStyle()).disabled(true).help("Coming soon")
-            Button("Export…") {}.buttonStyle(QMEButtonStyle()).disabled(true).help("Coming soon")
         }
         .padding(.horizontal, Theme.s4).padding(.top, Theme.s4).padding(.bottom, Theme.s3)
     }

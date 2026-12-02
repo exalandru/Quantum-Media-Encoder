@@ -1,34 +1,35 @@
 # Quantum Media Encoder -- root entry point.
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 DIST      := $(ROOT)/dist
-APP       := $(DIST)/QME.app
+APPNAME   := Quantum Media Encoder.app
+APP       := $(DIST)/$(APPNAME)
 
 .PHONY: help app dmg dmg-background dmg-preview test install run clean
 
 help:
 	@printf '%s\n' \
-		'make app            Build dist/QME.app (release binary, ad-hoc signed)' \
-		'make dmg            Package dist/QME.app into dist/QME-<version>.dmg' \
+		'make app            Build dist/Quantum Media Encoder.app (release binary, ad-hoc signed)' \
+		'make dmg            Package the app into dist/Quantum-Media-Encoder-<version>.dmg' \
 		'make dmg-background Re-render the disk image background (rarely needed)' \
 		'make dmg-preview    Composite the icons onto the DMG background, to /tmp' \
 		'make test           Run the QMECore test suite' \
-		'make install        Copy dist/QME.app to /Applications' \
+		'make install        Copy the app to /Applications (refuses while it is running)' \
 		'make run            Build and open the app' \
 		'make clean          Remove dist/ and the SwiftPM build directory'
 
 app:
 	swift build -c release
-	rm -rf $(APP)
-	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	rm -rf "$(APP)" "$(DIST)/QME.app"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	BIN=$$(swift build -c release --show-bin-path); \
-	  cp $$BIN/QMEApp $(APP)/Contents/MacOS/QME
-	cp Info.plist $(APP)/Contents/Info.plist
-	cp assets/icons/icon.icns $(APP)/Contents/Resources/AppIcon.icns
-	codesign --force --deep -s - $(APP)
+	  cp $$BIN/QMEApp "$(APP)/Contents/MacOS/QME"
+	cp Info.plist "$(APP)/Contents/Info.plist"
+	cp assets/icons/icon.icns "$(APP)/Contents/Resources/AppIcon.icns"
+	codesign --force --deep -s - "$(APP)"
 	@echo "built $(APP)"
 
 dmg: app
-	"$(ROOT)/scripts/make-dmg.sh"
+	APPNAME="$(APPNAME)" "$(ROOT)/scripts/make-dmg.sh"
 
 # The disk image's background. NOT part of `dmg`: the rendered PNGs in assets/dmg are committed,
 # so packaging needs no Python and no image libraries.
@@ -42,9 +43,10 @@ test:
 	swift test
 
 install: app
-	rm -rf /Applications/QME.app
-	cp -R "$(APP)" /Applications/QME.app
-	@echo "installed /Applications/QME.app"
+	@if pgrep -x QME >/dev/null; then echo "Quantum Media Encoder is running: quit it first."; exit 1; fi
+	rm -rf "/Applications/$(APPNAME)" /Applications/QME.app
+	cp -R "$(APP)" "/Applications/$(APPNAME)"
+	@echo "installed /Applications/$(APPNAME)"
 
 run: app
 	open "$(APP)"

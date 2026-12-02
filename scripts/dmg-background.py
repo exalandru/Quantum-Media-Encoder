@@ -3,7 +3,7 @@
 
 The disk image shipped no window settings at all, so Finder opened it with its
 defaults: two icons parked top-left in whatever order the filesystem returned
-them, which put **Applications to the left of QME.app** — a drag that reads
+them, which put **Applications to the left of the app** — a drag that reads
 right-to-left, backwards from every installer people have used. Fixing the
 layout needs a `.DS_Store`; giving the window a face needs a picture, and this
 draws it.
@@ -30,7 +30,7 @@ the render pins it once instead of re-rolling that dice on every build.
 ## What is deliberately absent
 
 **The version.** It would have to be redrawn every release, and a stale one is
-worse than none. The volume is already named `QME <version>`, so Finder puts the
+worse than none. The volume is already named `Quantum Media Encoder <version>`, so Finder puts the
 version in the title bar and the sidebar — where it is derived from the bundle
 rather than written down a second time.
 """

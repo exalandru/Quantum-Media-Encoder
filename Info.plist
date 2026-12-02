@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>QME</string>
+  <key>CFBundleName</key><string>Quantum Media Encoder</string>
   <key>CFBundleDisplayName</key><string>Quantum Media Encoder</string>
   <key>CFBundleIdentifier</key><string>com.exalandru.qme</string>
   <key>CFBundleExecutable</key><string>QME</string>

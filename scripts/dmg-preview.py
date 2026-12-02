@@ -76,7 +76,7 @@ def main() -> int:
     font = ImageFont.truetype(font_path, round(12.5 * SCALE)) if Path(font_path).exists() else None
 
     for image, (cx, cy), label in (
-        (qme, QME_CENTRE, "QME"),
+        (qme, QME_CENTRE, "Quantum Media Encoder"),
         (applications, APPLICATIONS_CENTRE, "Applications"),
     ):
         x = round(cx * SCALE - glyph / 2)

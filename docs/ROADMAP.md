@@ -111,8 +111,27 @@ tetrahedral), log workflows (S-Log3/C-Log → Rec.709) and BT.2390 tone-map —
 deferred 2026-11-28 with U0 approval ("conversion simple d'abord", scheduled
 by real usage, first trigger expected: iPhone HDR arrivals); HDR10/HLG
 delivery presets; delivery/upload destinations; App Store variant (forces
-sandbox redesign of watch folders — Developer ID notarized is the v1
-distribution assumption).
+sandbox redesign of watch folders); Developer ID notarization (v1 ships
+ad-hoc signed, decision 2026-12-02); preset import/export (hidden in v1,
+decision 2026-12-02).
+
+## R1 — v1 release (decided 2026-12-02)
+
+Found by running the 1.0.0 build on real files. Everything below is v1:
+
+- **Audio copy of AAC without an edit list**: the output loses the 2112-sample
+  priming twice (MP4 1080p25, source 50.323 s, output 50.279 s) and the job
+  fails its audio check. All presets copy audio by default.
+- **Untagged sources below 720 lines** (web/AI clips, 854×480, 1248×704) assume
+  BT.601 visibly, like untagged HD assumes BT.709, instead of failing at Start.
+- **Rate control for H.264/HEVC**: bitrate (Mb/s) and keyframe interval, in
+  presets and the inspector (fields already in `qme-main-v2.html`).
+- **Diagnostics sheet** per job (`qme-main.html`, Diagnostics chip): stage
+  reached, engine event log, Copy diagnostics, Retry.
+- **Readable failures**: no raw floating-point numbers in messages.
+- **Failure matrix** run and witnessed: disk full, poisoned file, permission loss
+  on the destination, app restart mid-queue.
+- Apache-2.0 `LICENSE`; product README with screenshots.
 
 ## Acceptance boundary for v1
 

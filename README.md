@@ -1,20 +1,80 @@
-# Quantum Media Encoder (QME)
+# Quantum Media Encoder
 
-A native macOS media encoder in the spirit of Apple Compressor / Adobe Media
-Encoder — batch queue, presets, watch folders — built entirely on Apple's own
-media stack: AVFoundation + VideoToolbox + Metal + SwiftUI. Zero third-party
-dependencies, zero bundled binaries, zero codec licensing exposure (all encode
-paths are Apple's licensed implementations).
+![The queue, one job encoding and three verified](assets/screenshots/queue.png)
 
-Why: HandBrake (bundled ffmpeg, software encode) is too slow and its UX is not
-pro. QME targets Apple Silicon hardware encode speed, a Compressor-style queue,
-and pixel-exact color-tag discipline.
+Quantum Media Encoder (QME) is a native macOS video encoder in the spirit of Apple Compressor: drop your clips, pick a
+preset, start the queue. It turns camera files, phone footage and NLE exports into ProRes masters or H.264 / HEVC
+deliverables, using the hardware encoders of your Mac. Nothing is uploaded and there is nothing else to install.
 
-- Architecture and invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- Phased plan and gates: [docs/ROADMAP.md](docs/ROADMAP.md)
+## What you can do
 
-Status: U0 (UI mockups) approved. E1 (engine spine: probe, recipe, pipeline with
-audio passthrough, color-tag verification, cancel, progress) is implemented and
-under test; `make test` runs the engine suite, `make app` builds `dist/QME.app`.
-Queue, presets, watch folders and the Metal filter chain are not built yet
-(see [docs/ROADMAP.md](docs/ROADMAP.md)).
+- **Drop files or whole folders.** Every file is probed on arrival: codec, size, frame rate, duration and colour tags
+  show on its card, next to a large thumbnail. Dropping a folder opens an import sheet where you choose which files to
+  queue, by type or by name, with or without subfolders.
+- **Pick a preset.** Five ship with the app: *ProRes 422 HQ — Master*, *ProRes 4444 — Master*,
+  *ProRes 4444 XQ — Grade Master*, *HEVC — Delivery* and *H.264 — Review*. Save your own from any job, then rename,
+  duplicate or delete them in the preset manager.
+- **Adjust a job when you need to.** The inspector beside the queue edits the selected jobs:
+  - **Trim** with In and Out points on a filmstrip, frame-accurate, audio cut to the sample.
+  - **Frame rate**: keep the source timing, or conform variable frame rate footage (iPhone) to a constant rate.
+  - **Size & crop**: a new width and height with *Fit*, *Fill* or *Stretch*, and a crop on each edge.
+  - **Colour**: keep the source's colour tags or declare them yourself.
+  - **Audio**: copy it untouched, convert it to AAC, or drop it.
+  - **Copy video**: rewrap the video without re-encoding it, to trim or change container in seconds.
+- **Start the queue and walk away.** Jobs run one at a time, in order. Pause whenever you like, and switch on
+  **Keep Mac awake** so a long queue does not stop when the Mac goes idle. The queue is still there after you quit.
+- **Trust the result.** Every output is checked when it finishes: its frame count must match the source and its colour
+  tags must be the ones announced, or the job fails and says why. A cancelled or failed job never leaves a half-written
+  file behind, and your originals are never touched. Outputs land next to each source as `name – preset.ext`, or in a
+  folder you choose.
+
+| Drop to start | Fine-tune a job |
+|---|---|
+| ![Empty window with the preset picker](assets/screenshots/empty.png) | ![The inspector resizing a job to 1080p](assets/screenshots/inspector.png) |
+
+| Import a folder | Manage presets |
+|---|---|
+| ![Choosing which files of a folder to queue](assets/screenshots/import-folder.png) | ![The preset manager with a user preset](assets/screenshots/presets.png) |
+
+## Requirements
+
+- A Mac with Apple Silicon (M1 or later) running macOS 14 or newer.
+- Sources: anything macOS itself can play, in MOV, MP4 or M4V (H.264, HEVC, ProRes, ...).
+
+Not in this version: HDR sources (HLG, PQ / HDR10, including iPhone HDR recordings) are refused with a message rather
+than converted wrongly; MXF, MKV and AVI files cannot be opened; there are no LUTs, log conversions or watch folders yet.
+
+## Install
+
+1. Download `Quantum-Media-Encoder-1.0.0.dmg`, open it and drag **Quantum Media Encoder** onto **Applications**.
+2. The app is not notarized yet. The first time, right-click it and choose **Open**, or clear the quarantine flag once
+   with `xattr -dr com.apple.quarantine "/Applications/Quantum Media Encoder.app"`.
+3. Launch it and drop a video on the window.
+
+## Where your files are
+
+| What | Where |
+|---|---|
+| Encoded files | Next to each source, or the folder chosen under **Save to** |
+| Queue and presets | `~/Library/Application Support/com.exalandru.qme/` |
+
+To remove QME completely, delete the app and that folder.
+
+## Licence
+
+QME is Apache-2.0 (see [LICENSE](LICENSE)). It bundles no third-party code: every codec it uses is the one built into
+macOS.
+
+## Building from source
+
+You need Xcode, nothing else: QME uses only Apple's frameworks (AVFoundation, VideoToolbox, Metal, SwiftUI).
+
+```sh
+make app       # dist/Quantum Media Encoder.app
+make install   # copy it to /Applications
+make dmg       # dist/Quantum-Media-Encoder-<version>.dmg
+make test      # test suites
+make help      # every target
+```
+
+Design notes for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).

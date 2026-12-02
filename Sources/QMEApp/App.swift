@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Finder "Open With" / `open -a QME.app clip.mov` arrive as one `odoc` Apple event, possibly before any
+/// Finder "Open With" / `open -a "Quantum Media Encoder" clip.mov` arrive as one `odoc` Apple event, possibly before any
 /// window exists. SwiftUI's own routing drops cold-launch opens for a `Window` scene, so the delegate
 /// claims the event itself and feeds the model directly.
 final class AppDelegate: NSObject, NSApplicationDelegate {
