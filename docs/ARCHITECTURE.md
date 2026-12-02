@@ -89,6 +89,44 @@ mapping return as their own phase when real usage demands; HDR sources are
 `Unsupported` until then. iPhone HDR material will be the falsifier that
 schedules that phase.
 
+## Rules added in R1a (engine fixes for v1)
+
+- **Untagged colour is assumed, visibly, per missing field.** Declared fields are never changed. Height ≥ 720:
+  BT.709 primaries/transfer/matrix. Height < 720: BT.601 matrix, BT.709 transfer (601 and 709 share it),
+  primaries EBU 3213 at 576 lines, SMPTE C otherwise. The assumed fields and values are in `ProbeReport`
+  (`assumedColorFields`, `assumedColorValues`, `assumedColorLabel`) and in `ConvertResult`; the file carries
+  them and verification checks them like any tag. `colorTagsIncomplete` stays as the closed-fail guard but no
+  untagged source reaches it any more.
+- **AAC copy: the priming is removed once.** When a source has no authoritative priming information (no edit
+  list skipping into the media), AVFoundation still presents the track minus 2112 samples by attaching
+  `TrimDurationAtStart` to the first packet with `IsGradualDecoderRefreshAuthoritative = 0`; the writer honours
+  that trim on the copy and AVFoundation removes the implicit priming a second time when it reads the copy.
+  The engine drops the start trim from the first copied packet exactly in that non-authoritative case
+  (`AudioPlanner.startTrimIsImplicit`). Authoritative sources (Apple, AVAssetWriter) are copied unchanged, trims
+  keep their attachments.
+- **Video copy (export-session remux) fixes the same audio case after the export.** The export writes the audio edit
+  `media_time 0, duration = presented length` while the first packet keeps the implicit trim, so AVFoundation declares
+  the copied track one priming (44 ms) short. `AudioEditPatch` lengthens that first edit by the priming (capped at the
+  media end) in the unpublished `.part` header — size-preserving, no sample or video byte touched — then verification
+  re-reads the file. Not applied to trims (verified by decoded samples). Stating the skip as `media_time = priming`
+  was measured and is wrong (the packet trim stacks: sound 44 ms early).
+- **H.264 / HEVC rate control is always written.** Average bitrate = `RateControl.autoBitrateMbps` (0.20 bits
+  per pixel per frame H.264, 0.10 HEVC, output size and rate, nearest 0.5 Mb/s, minimum 1) unless the recipe
+  asks for one (0.5…800 Mb/s); max key-frame interval 2 s unless asked (0.1…60 s), passed as frames and
+  duration. ProRes and video copy refuse any value (typed). Verification fails closed when the longest gap
+  between consecutive sync samples (presentation order) exceeds the interval; the measured average bitrate is
+  reported, never enforced.
+- **Engine events.** `Pipeline.convert(…, events:)` emits `PipelineEvent` (date, stage, message), a handful per
+  job, in the stage order probe, plan, filter, write, encode, read, verify, publish. A failure adds `Failed: …`
+  at the stage it happened (`PipelineError.stage`; cancel lands at the stage reached) and one line saying
+  whether the `.part` was removed (or where it is stuck).
+- **Readable messages.** All numbers in error text go through `Readable` (seconds `50.279 s`, milliseconds,
+  `29.97 fps`, thousands separators).
+- **Failure matrix.** Disk full → `destinationVolumeFull` (ENOSPC / out-of-space / free space < 1 MB); folder
+  turned read-only → `destinationNotWritable(folder:partLeftAt:)` — when the folder is read-only the `.part` cannot be
+  removed, and the error says where it is; truncated or garbage sources are refused at probe (`ProbeError`,
+  including a file whose index points beyond its end).
+
 ## Target invariants (falsifiable)
 
 1. **Color integrity.** Output color tags (primaries/transfer/matrix/range)

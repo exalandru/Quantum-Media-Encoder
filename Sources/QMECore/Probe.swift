@@ -32,8 +32,8 @@ public struct ProbeReport: Codable, Sendable {
     public var audioSampleRate: Double?
     public var audioBitrate: Int?
     public var warnings: [String]
-    /// Fields that rule 3 would assume (BT.709) with an empty recipe: source
-    /// tag missing AND video height >= 720. Computed, never stored by callers.
+    /// Fields the engine assumes with an empty recipe: the source tag is missing (any height). The values
+    /// are `assumedColorValues` (BT.709 from 720 lines up, BT.601 below). Computed, never stored by callers.
     public var assumedColorFields: [String]
     /// Chroma location of the source: the declared `kCVImageBufferChromaLocation_*`
     /// value, or "Left" (the 4:2:0 / 4:2:2 industry default, never Center) when
@@ -41,6 +41,19 @@ public struct ProbeReport: Codable, Sendable {
     public var chromaLocation: String
     /// True when `chromaLocation` is the default above, not read from the file.
     public var chromaLocationAssumed: Bool
+
+    /// The assumed fields with the values the output will carry ("primaries" → "ITU_R_709_2", …).
+    public var assumedColorValues: [String: String] {
+        let rule = AssumedColor.rule(height: height)
+        return Dictionary(uniqueKeysWithValues: assumedColorFields.compactMap { field in
+            rule.value(for: field).map { (field, $0) }
+        })
+    }
+
+    /// "BT.709" or "BT.601": what the UI shows in "assumed BT.601". Nil when nothing is assumed.
+    public var assumedColorLabel: String? {
+        assumedColorFields.isEmpty ? nil : AssumedColor.rule(height: height).label
+    }
 
     public init(url: String, container: String, supported: Bool, duration: Double, videoStart: Double,
                 videoCodec: String, videoCodecName: String, width: Int, height: Int,
@@ -76,11 +89,54 @@ public struct ProbeReport: Codable, Sendable {
     }
 }
 
+/// The colour the engine assumes for a source that does not declare it (per missing field only; a declared
+/// field is never changed). By height of the stored frame:
+/// - 720 lines and up: BT.709 primaries / transfer / matrix;
+/// - below 720: BT.601 matrix, the BT.709 transfer function (601 and 709 share it), primaries EBU 3213 for
+///   576 lines (PAL), SMPTE C otherwise.
+public struct AssumedColor: Sendable, Equatable {
+    public let label: String
+    public let primaries: String
+    public let transfer: String
+    public let matrix: String
+
+    public static func rule(height: Int) -> AssumedColor {
+        if height >= 720 {
+            return AssumedColor(label: "BT.709", primaries: kCVImageBufferColorPrimaries_ITU_R_709_2 as String,
+                                transfer: kCVImageBufferTransferFunction_ITU_R_709_2 as String,
+                                matrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
+        }
+        return AssumedColor(label: "BT.601",
+                            primaries: (height == 576 ? kCVImageBufferColorPrimaries_EBU_3213 : kCVImageBufferColorPrimaries_SMPTE_C) as String,
+                            transfer: kCVImageBufferTransferFunction_ITU_R_709_2 as String,
+                            matrix: kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String)
+    }
+
+    public func value(for field: String) -> String? {
+        switch field {
+        case "primaries": return primaries
+        case "transfer": return transfer
+        case "matrix": return matrix
+        default: return nil
+        }
+    }
+}
+
 public enum ProbeError: Error, Equatable {
     case unreadableAsset(String)
     /// Refused on the file extension, before the file is opened.
     case unsupportedContainer(String)
     case noVideoTrack
+}
+
+extension ProbeError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unreadableAsset(let m): return "macOS cannot read this file: \(m)"
+        case .unsupportedContainer(let ext): return "“.\(ext)” files are not supported (mov and mp4 only)"
+        case .noVideoTrack: return "The file has no video track"
+        }
+    }
 }
 
 
@@ -107,6 +163,25 @@ private func runBlocking<T: Sendable>(_ body: @escaping @Sendable () throws -> T
 /// closure returns), so boxing it is safe.
 private struct ProbeInputs: @unchecked Sendable {
     let track: AVAssetTrack
+}
+
+private struct TrackBox: @unchecked Sendable {
+    let tracks: [AVAssetTrack]
+}
+
+/// Bytes the sample tables promise beyond the end of the file (0 when the file is complete). A truncated
+/// download keeps its index (moov first) and opens fine, but its last samples do not exist: reading it would
+/// fail halfway through a conversion. The last sample of each track in decode order is the furthest one.
+private func missingBytes(tracks: [AVAssetTrack], fileURL: URL) -> Int64 {
+    guard let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return 0 }
+    var missing: Int64 = 0
+    for track in tracks {
+        guard let cursor = track.makeSampleCursorAtLastSampleInDecodeOrder() else { continue }
+        if let storage = cursor.currentChunkStorageURL, !isSameFile(storage, fileURL) { continue }
+        let range = cursor.currentSampleStorageRange
+        missing = max(missing, range.offset + range.length - Int64(size))
+    }
+    return missing
 }
 
 /// Start of the first non-empty edit segment of a track = where its content
@@ -216,13 +291,10 @@ public enum Probe {
         let vfr = presented?.isVFR ?? false
         let frameCount = presented?.frameCount
         let tags = VideoColorFacts(format)
-        let height = Int(naturalSize.height)
         var assumedFields: [String] = []
-        if height >= 720 {
-            if tags.primaries == nil { assumedFields.append("primaries") }
-            if tags.transfer == nil { assumedFields.append("transfer") }
-            if tags.matrix == nil { assumedFields.append("matrix") }
-        }
+        if tags.primaries == nil { assumedFields.append("primaries") }
+        if tags.transfer == nil { assumedFields.append("transfer") }
+        if tags.matrix == nil { assumedFields.append("matrix") }
 
         let location = ChromaLocationFacts(format).resolved
         let is444 = EncodedVideoFacts(format).chroma == "444"
@@ -244,6 +316,13 @@ public enum Probe {
                     audioSampleRate = Double(asbd.pointee.mSampleRate)
                 }
             }
+        }
+
+        let truncation = try await runBlocking { [boxed = TrackBox(tracks: [vtrack] + (audioTrack.map { [$0] } ?? []))] in
+            missingBytes(tracks: boxed.tracks, fileURL: url)
+        }
+        if truncation > 0 {
+            throw ProbeError.unreadableAsset("the file is incomplete: its index points \(Readable.bytes(truncation)) beyond the end of the file (a truncated copy or an interrupted download)")
         }
 
         var warnings: [String] = []

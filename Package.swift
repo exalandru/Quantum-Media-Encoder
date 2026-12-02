@@ -21,7 +21,7 @@ let package = Package(
         .target(name: "QMEAppModel", dependencies: ["QMECore"]),
         .executableTarget(name: "QMEBench", dependencies: ["QMECore"]),
         .executableTarget(name: "QMEApp", dependencies: ["QMECore", "QMEAppModel"]),
-        .testTarget(name: "QMECoreTests", dependencies: ["QMECore"]),
+        .testTarget(name: "QMECoreTests", dependencies: ["QMECore"], exclude: ["Fixtures"]),
         .testTarget(name: "QMEAppTests", dependencies: ["QMEAppModel", "QMECore"]),
     ]
 )

@@ -72,6 +72,21 @@ public enum PipelineError: Error, Equatable {
     case remuxAudioTranscodeUnsupported
     /// A copied sample differs from the source's (verification failed).
     case remuxDataMismatch(String)
+    // --- R1a: rate control ---
+    /// A bitrate or key-frame interval was asked for a codec that has no rate control (ProRes, video copy).
+    case rateControlUnsupported(codec: String)
+    /// Average bitrate outside 0.5…800 Mb/s (or not a number).
+    case bitrateOutOfRange(Double)
+    /// Key-frame interval outside 0.1…60 s (or not a number).
+    case keyframeIntervalOutOfRange(Double)
+    /// Verification: two consecutive key frames are further apart than the interval that was asked for.
+    case keyframeIntervalExceeded(maxFrames: Int, allowedFrames: Int)
+    // --- R1a: failure matrix ---
+    /// The destination volume ran out of space while writing.
+    case destinationVolumeFull(folder: String)
+    /// The destination folder stopped being writable (or never was). `partLeftAt` is set when the unfinished
+    /// `.part` file could not be removed and is still there.
+    case destinationNotWritable(folder: String, partLeftAt: String?)
 }
 
 extension PipelineError: LocalizedError {
@@ -83,16 +98,17 @@ extension PipelineError: LocalizedError {
         case .destinationExists(let p): return "Destination already exists: \(p)"
         case .containerCodecUnsupported(let c, let k): return "\(c) cannot be written into \(k)"
         case .pixelFormatUnsupported(let c, let l): return "No supported encoder pixel format for \(c) (tried \(l.joined(separator: ", ")))"
-        case .conformUnsupported(let f): return "Frame-rate conform to \(f) fps is not supported (23.976, 24, 25, 29.97, 30, 50, 59.94, 60 only)"
+        case .conformUnsupported(let f): return "Frame-rate conform to \(Readable.fps(f)) is not supported (23.976, 24, 25, 29.97, 30, 50, 59.94, 60 fps only)"
         case .colorTagsIncomplete(let m): return "The source does not declare its color \(m.joined(separator: ", ")), and the recipe does not either. Declare them explicitly in the recipe (e.g. BT.709: primaries, transfer and matrix) so the output is tagged on purpose, not guessed."
         case .colorRangeConflict(let r, let p): return "Requested \(r) range, but the encoder format produces \(p) range"
         case .audioPassthroughImpossible(let f, let k): return "Audio (\(f)) cannot be passed through into \(k); choose to drop audio explicitly"
         case .readerFailed(let m): return "Reading the source failed: \(m)"
         case .writeFailed(let m): return "Writing failed: \(m)"
         case .outputFormatMismatch(let m): return "Output format mismatch: \(m)"
-        case .sourceFrameCountMismatch(let s, let a): return "Source has \(s) frames but \(a) were read"
-        case .frameCountMismatch(let a, let w): return "Frame count mismatch: appended \(a), output has \(w)"
-        case .durationMismatch(let s, let w): return "Duration mismatch: source \(s) s, output \(w) s"
+        case .sourceFrameCountMismatch(let s, let a): return "The source has \(Readable.count(s)) frames but \(Readable.count(a)) were read"
+        case .frameCountMismatch(let a, let w): return "Frame count mismatch: \(Readable.count(a)) frames were written, the output file has \(Readable.count(w))"
+        case .durationMismatch(let s, let w):
+            return "Duration mismatch: the output video is \(Readable.difference(w - s)) (\(Readable.seconds(w)) against \(Readable.seconds(s)))"
         case .audioMismatch(let m): return "Audio mismatch: \(m)"
         case .colorTagsMismatch(let f, let e, let a): return "Color tag \(f) mismatch: expected \(e ?? "none"), output has \(a ?? "none")"
         case .colorTagsUnreadable: return "Output color tags could not be read"
@@ -102,17 +118,26 @@ extension PipelineError: LocalizedError {
         case .filterChainUnavailable(let m): return "The Metal filter chain cannot run: \(m)"
         case .unsupportedChromaLocation(let l): return "The source declares chroma location \(l); resampling chroma from it is not supported (Left, Center and TopLeft only)."
         case .trimInvalid(let m): return "Invalid trim: \(m)"
-        case .trimDurationInvalid(let d): return "Invalid trim: the duration (\(d) s) must be greater than zero"
-        case .trimStartBeyondSource(let s, let d): return "Invalid trim: it starts at \(s) s, but the source video is only \(d) s long"
+        case .trimDurationInvalid(let d): return "Invalid trim: the duration (\(Readable.seconds(d))) must be greater than zero"
+        case .trimStartBeyondSource(let s, let d): return "Invalid trim: it starts at \(Readable.seconds(s)), but the source video is only \(Readable.seconds(d)) long"
         case .trimYieldsNoFrames: return "Invalid trim: the range contains no video frame"
         case .audioTrimRequiresTranscode(let f): return "Audio (\(f)) cannot be cut sample-accurately without re-encoding; choose the AAC transcode explicitly"
         case .conformMismatch(let m): return "Conform verification failed: \(m)"
         case .audioChannelsUnsupported(let c): return "AAC transcode supports up to 8 audio channels; the source has \(c)"
-        case .audioBitrateUnsupported(let b, let c): return "The AAC encoder does not accept \(b) bit/s for \(c) channel(s)"
+        case .audioBitrateUnsupported(let b, let c): return "The AAC encoder does not accept \(Readable.count(b)) bit/s for \(c) channel(s)"
         case .audioTranscodeUnsupported(let f): return "Audio (\(f)) cannot be transcoded to AAC: the source is not decodable or its channel layout is not encodable"
         case .remuxOptionConflict(let o): return "Video copy cannot be combined with \(o): that would require re-encoding"
         case .remuxAudioTranscodeUnsupported: return "Video copy cannot be combined with an AAC transcode: a copy never re-encodes anything; choose audio copy or none, or a real video codec"
         case .remuxDataMismatch(let m): return "Copied video differs from the source: \(m)"
+        case .rateControlUnsupported(let c): return "\(c) has no bitrate or key-frame control; leave both on auto, or choose H.264 or HEVC"
+        case .bitrateOutOfRange(let b): return "The bitrate \(b.isFinite ? Readable.mbps(b) : "value") is outside the supported range (0.5 to 800 Mb/s)"
+        case .keyframeIntervalOutOfRange(let k): return "The key-frame interval \(k.isFinite ? Readable.seconds(k) : "value") is outside the supported range (0.1 to 60 s)"
+        case .keyframeIntervalExceeded(let m, let a): return "Key-frame check failed: the longest distance between key frames is \(Readable.count(m)) frames, more than the \(Readable.count(a)) asked for"
+        case .destinationVolumeFull(let f): return "The destination volume is full: there is no room left to write in \(f). Free some space or choose another folder; nothing was kept."
+        case .destinationNotWritable(let f, let left):
+            let base = "The destination folder is not writable (permission lost or read-only): \(f)."
+            if let left { return base + " The unfinished file could not be removed and is still at \(left); delete it by hand." }
+            return base + " Nothing was kept."
         }
     }
 }
@@ -126,9 +151,11 @@ public struct ConvertResult: Sendable {
     /// True only if at least one audio track was actually copied into the output
     /// (compressed, untouched). False for an AAC transcode: see `audioTranscoded`.
     public var audioPassedThrough: Bool
-    /// Fields actually assumed (BT.709) for this conversion: source tag missing
-    /// and height >= 720, with no recipe value for the field.
+    /// Fields actually assumed for this conversion: source tag missing and no recipe value for the field.
+    /// BT.709 from 720 lines up, BT.601 below (see `AssumedColor`).
     public var assumedColorFields: [String]
+    /// The values those fields were written with, e.g. ["matrix": "ITU_R_601_4", …].
+    public var assumedColorValues: [String: String] = [:]
     /// Conform only: output frames that repeat the previous source frame, and
     /// source frames of the window that no output instant selected.
     public var conformDuplicated: Int = 0
@@ -139,6 +166,14 @@ public struct ConvertResult: Sendable {
     public var videoCopied: Bool = false
     /// Things the conversion did not carry over (named, never silent).
     public var warnings: [String] = []
+    /// H.264 / HEVC: the average bitrate (Mb/s) and key-frame interval (frames) that were handed to the encoder.
+    public var bitrateMbps: Double?
+    public var keyframeIntervalFrames: Int?
+    /// Measured on the finished file: average video bitrate (Mb/s). Informational: hardware encoders drift on
+    /// short clips, so there is no pass/fail on it.
+    public var measuredBitrateMbps: Double?
+    /// Measured on the finished file (H.264 / HEVC): the longest distance between consecutive key frames, in frames.
+    public var maxKeyframeDistanceFrames: Int?
 }
 
 /// Test seams (internal). Production callers never set these.
@@ -150,6 +185,8 @@ struct PipelineHooks: Sendable {
     /// Added to the decoded frame count of a trimmed audio track during verification
     /// (proves the "not sample-accurate" refusal fires; no format measured so far needs it).
     var audioFrameSkew = 0
+    /// Added to the measured longest key-frame gap during verification (proves the fail-closed check fires).
+    var keyframeGapSkew = 0
 }
 
 /// The `.part` file keeps the real container extension so AVFoundation can
@@ -188,6 +225,7 @@ public enum Pipeline {
     ///
     /// - Never writes over `url`; never replaces an existing `destination`
     ///   unless `overwrite` is true.
+    /// - `events` receives a handful of human-readable engine events (see `PipelineEvent`), never one per frame.
     /// - On any throw (including cancellation) no file is left at
     ///   `destination` (an existing file is untouched) and no `.part` remains.
     ///
@@ -197,19 +235,26 @@ public enum Pipeline {
     /// offset (e.g. video starting at 1.5 s) is not re-created as a gap.
     @concurrent
     public static func convert(url: URL, recipe: Recipe, destination: URL, overwrite: Bool = false,
-                               progress: (@Sendable (Double) -> Void)? = nil) async throws -> ConvertResult {
+                               progress: (@Sendable (Double) -> Void)? = nil,
+                               events: (@Sendable (PipelineEvent) -> Void)? = nil) async throws -> ConvertResult {
         try await run(url: url, recipe: recipe, destination: destination, overwrite: overwrite,
-                      progress: progress, hooks: nil)
+                      progress: progress, hooks: nil, events: events)
     }
 
     static func run(url: URL, recipe: Recipe, destination: URL, overwrite: Bool,
-                    progress: (@Sendable (Double) -> Void)?, hooks: PipelineHooks?) async throws -> ConvertResult {
+                    progress: (@Sendable (Double) -> Void)?, hooks: PipelineHooks?,
+                    events: (@Sendable (PipelineEvent) -> Void)? = nil) async throws -> ConvertResult {
         let job = Job()
-        return try await withTaskCancellationHandler {
-            try await execute(url: url, recipe: recipe, destination: destination, overwrite: overwrite,
-                              progress: progress, hooks: hooks, job: job)
-        } onCancel: {
-            job.cancel()
+        let log = EventLog(events)
+        do {
+            return try await withTaskCancellationHandler {
+                try await execute(url: url, recipe: recipe, destination: destination, overwrite: overwrite,
+                                  progress: progress, hooks: hooks, job: job, log: log)
+            } onCancel: {
+                job.cancel()
+            }
+        } catch {
+            throw log.failed(error, url: url, destination: destination)
         }
     }
 
@@ -241,6 +286,7 @@ public enum Pipeline {
         let progress: (@Sendable (Double) -> Void)?
         let hooks: PipelineHooks?
         let job: Job
+        let log: EventLog
         let report: ProbeReport
         let asset: AVURLAsset
         let vtrack: AVAssetTrack
@@ -276,11 +322,12 @@ public enum Pipeline {
         if let crop = recipe.crop, !crop.isZero { throw PipelineError.remuxOptionConflict("a crop") }
         if recipe.size != nil { throw PipelineError.remuxOptionConflict("an output size") }
         if recipe.conformFPS != nil { throw PipelineError.remuxOptionConflict("a frame-rate conform") }
+        // (bitrate / key-frame interval on a copy are refused earlier by `RateControl.validate`)
     }
 
     private static func execute(url: URL, recipe: Recipe, destination: URL, overwrite: Bool,
                                 progress: (@Sendable (Double) -> Void)?, hooks: PipelineHooks?,
-                                job: Job) async throws -> ConvertResult {
+                                job: Job, log: EventLog) async throws -> ConvertResult {
         let fm = FileManager.default
         let part = partURL(for: destination)
 
@@ -295,6 +342,7 @@ public enum Pipeline {
             guard let rate = ConformRate(fps: fps) else { throw PipelineError.conformUnsupported(fps) }
             conform = rate
         }
+        try RateControl.validate(recipe)
         if recipe.copyVideo {
             try checkRemuxRecipe(recipe)
         } else {
@@ -314,6 +362,7 @@ public enum Pipeline {
         guard report.supported else {
             throw PipelineError.unsupportedSource(report.warnings.joined(separator: "; "))
         }
+        log.emit(.probe, Self.describe(source: report, url: url))
 
         let asset = AVURLAsset(url: url)
         guard let vtrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -353,12 +402,39 @@ public enum Pipeline {
 
         let prepared = Prepared(
             url: url, recipe: recipe, destination: destination, overwrite: overwrite, progress: progress,
-            hooks: hooks, job: job, report: report, asset: asset, vtrack: vtrack, sourceFormat: sourceFormat,
+            hooks: hooks, job: job, log: log, report: report, asset: asset, vtrack: vtrack, sourceFormat: sourceFormat,
             preferredTransform: preferredTransform, trackRange: trackRange, videoStart: videoStart, window: window,
             windowFrames: windowFrames, allFrames: allFrames, conform: conform, audioPlans: audioPlans,
             warnings: warnings)
         if recipe.copyVideo { return try await executeRemux(prepared) }
         return try await executeEncode(prepared)
+    }
+
+    static func describe(source r: ProbeReport, url: URL) -> String {
+        var parts = ["\(url.lastPathComponent): \(r.width)x\(r.height) \(r.videoCodecName)"]
+        if let fps = r.fps { parts.append(Readable.fps(fps) + (r.isVFR ? " (variable)" : "")) }
+        parts.append(Readable.seconds(r.duration))
+        if let n = r.frameCount { parts.append("\(Readable.count(n)) frames") }
+        if let a = r.audioFormat {
+            var audio = "audio \(a.trimmingCharacters(in: .whitespaces))"
+            if let c = r.audioChannels { audio += " \(c) ch" }
+            if let hz = r.audioSampleRate { audio += " \(Readable.hertz(hz))" }
+            parts.append(audio)
+        } else { parts.append("no audio") }
+        parts.append(r.assumedColorFields.isEmpty ? "colour declared" : "colour not declared: \(r.assumedColorFields.joined(separator: "/"))")
+        return "Source " + parts.joined(separator: ", ")
+    }
+
+    private static func describe(recipe r: Recipe, assumed: [String: String], assumedLabel: String?) -> String {
+        var parts = [r.copyVideo ? "copy video" : r.codec.displayName, "into \(r.container.rawValue.uppercased())", "audio \(r.audio.rawValue)"]
+        if let c = r.conformFPS { parts.append("conform \(Readable.fps(c))") }
+        if let t = r.trim { parts.append("trim \(Readable.seconds(t.start.seconds)) + \(Readable.seconds(t.duration.seconds))") }
+        if let crop = r.crop, !crop.isZero { parts.append("crop \(crop.left),\(crop.right),\(crop.top),\(crop.bottom)") }
+        if let size = r.size { parts.append("size \(size.width)x\(size.height) \(r.fit.rawValue)") }
+        if let label = assumedLabel, !assumed.isEmpty {
+            parts.append("assumed \(label) for the undeclared " + assumed.keys.sorted().map { "\($0) = \(assumed[$0] ?? "")" }.joined(separator: ", "))
+        }
+        return "Recipe: " + parts.joined(separator: ", ")
     }
 
     private struct UncheckedBox<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
@@ -399,31 +475,22 @@ public enum Pipeline {
             transfer: recipe.colorTags.transfer ?? sourceTags.transfer,
             matrix: recipe.colorTags.matrix ?? sourceTags.matrix
         )
-        // Rule 3: only for height >= 720 — the BT.709 constant, recorded as assumed.
+        // Missing fields only, never a declared one: BT.709 from 720 lines up, BT.601 below (`AssumedColor`).
         var expected = expected0
         var assumed: [String] = []
-        if report.height >= 720 {
-            if expected.primaries == nil {
-                expected.primaries = kCVImageBufferColorPrimaries_ITU_R_709_2 as String
-                assumed.append("primaries")
-            }
-            if expected.transfer == nil {
-                expected.transfer = kCVImageBufferTransferFunction_ITU_R_709_2 as String
-                assumed.append("transfer")
-            }
-            if expected.matrix == nil {
-                expected.matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
-                assumed.append("matrix")
-            }
-        }
+        let rule = AssumedColor.rule(height: report.height)
+        if expected.primaries == nil { expected.primaries = rule.primaries; assumed.append("primaries") }
+        if expected.transfer == nil { expected.transfer = rule.transfer; assumed.append("transfer") }
+        if expected.matrix == nil { expected.matrix = rule.matrix; assumed.append("matrix") }
+        let assumedValues = Dictionary(uniqueKeysWithValues: assumed.compactMap { f in rule.value(for: f).map { (f, $0) } })
         var missing: [String] = []
         if expected.primaries == nil { missing.append("primaries") }
         if expected.transfer == nil { missing.append("transfer") }
         if expected.matrix == nil { missing.append("matrix") }
         // Fail closed. The writer can only tag all three or none, and AVFoundation
         // invents default tags (measured: SMPTE_C for an untagged SD-sized source)
-        // when none are given, so an unresolved field would silently drift.
-        // Only height < 720 stays refused under an empty recipe (rule 4).
+        // when none are given, so an unresolved field would silently drift. After the
+        // assumption above nothing stays unresolved; the guard keeps it that way.
         guard missing.isEmpty else {
             throw PipelineError.colorTagsIncomplete(missing: missing)
         }
@@ -473,6 +540,25 @@ public enum Pipeline {
             }
         }
 
+        // --- R1a: rate control (validated in `execute`; resolved here against the OUTPUT size and rate) ---
+        let outputWidth = geometry?.outW ?? Int(sourceFormat.videoDimensions.width)
+        let outputHeight = geometry?.outH ?? Int(sourceFormat.videoDimensions.height)
+        let outputFPS = p.conform?.fps ?? report.fps ?? 30
+        let rate = try RateControl.resolve(recipe: recipe, width: outputWidth, height: outputHeight, fps: outputFPS)
+
+        p.log.emit(.plan, Self.describe(recipe: recipe, assumed: assumedValues, assumedLabel: rule.label)
+                   + "; output \(outputWidth)x\(outputHeight) at \(Readable.fps(outputFPS))")
+        if let chain {
+            _ = chain
+            var steps: [String] = []
+            if let c = recipe.crop, !c.isZero { steps.append("crop") }
+            if recipe.size != nil { steps.append("resize (\(recipe.fit.rawValue))") }
+            if matrixConversion { steps.append("matrix \(sourceTags.matrix ?? "?") to \(expected.matrix ?? "?")") }
+            p.log.emit(.filter, "Metal filter chain: \(steps.isEmpty ? "geometry" : steps.joined(separator: ", "))")
+        } else {
+            p.log.emit(.filter, "Filter chain bypassed: no crop, resize or matrix conversion; decoded frames go straight to the encoder")
+        }
+
         try? fm.removeItem(at: part) // stale part of an earlier run; ours by name
 
         var succeeded = false
@@ -487,8 +573,9 @@ public enum Pipeline {
         do {
             writer = try AVAssetWriter(outputURL: part, fileType: recipe.container.fileType)
         } catch {
-            throw PipelineError.writeFailed(error.localizedDescription)
+            throw WriteErrors.classify(error, folder: p.destination.deletingLastPathComponent(), detail: "cannot create the output file")
         }
+        p.log.emit(.write, "Opened \(part.path) (renamed to \(p.destination.lastPathComponent) only after verification)")
 
         let dimensions = sourceFormat.videoDimensions
         var videoSettings: [String: Any] = [
@@ -503,6 +590,19 @@ public enum Pipeline {
                 AVVideoYCbCrMatrixKey: m,
             ]
         }
+        if let rate {
+            videoSettings[AVVideoCompressionPropertiesKey] = [
+                AVVideoAverageBitRateKey: Int((rate.bitrateMbps * 1_000_000).rounded()),
+                AVVideoMaxKeyFrameIntervalKey: rate.keyframeFrames,
+                AVVideoMaxKeyFrameIntervalDurationKey: rate.keyframeSeconds,
+            ] as [String: Any]
+        }
+        var encodeNote = "\(recipe.codec.displayName), pixel format \(candidate.label) (\(candidate.chroma), \(candidate.bitDepth.map { "\($0)-bit" } ?? "profile-defined depth"), \(candidate.range) range)"
+        if let rate {
+            encodeNote += ", average \(Readable.mbps(rate.bitrateMbps))\(rate.bitrateIsAuto ? " (auto)" : ""), "
+                + "key frame at least every \(Readable.count(rate.keyframeFrames)) frames (\(Readable.seconds(rate.keyframeSeconds))\(rate.keyframeIsAuto ? ", auto" : ""))"
+        } else { encodeNote += ", no rate control" }
+        p.log.emit(.encode, encodeNote)
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.transform = p.preferredTransform
         if let conform = p.conform { videoInput.mediaTimeScale = conform.mediaTimeScale }
@@ -575,7 +675,7 @@ public enum Pipeline {
         }
 
         guard writer.startWriting() else {
-            throw PipelineError.writeFailed(writer.error?.localizedDescription ?? "writer failed to start")
+            throw WriteErrors.classify(writer.error, folder: p.destination.deletingLastPathComponent(), detail: "writer failed to start")
         }
         writer.startSession(atSourceTime: sessionStart)
         job.markStarted()
@@ -614,8 +714,17 @@ public enum Pipeline {
         }, mapSample: sampler == nil ? mapper : nil, expand: expand, flush: flush)
         var lanes = [videoLane]
         for (i, input) in audioInputs.enumerated() {
+            // A copied AAC track whose priming is only AVFoundation's implicit convention must not carry the
+            // reader's start trim, or the output loses the priming a second time (see `startTrimIsImplicit`).
+            // A trimmed window uses the trim attachments for its own cut, so they stay.
+            let dropStartTrim = p.audioPlans[i].aac == nil && !window.isTrimmed
+                && AudioPlanner.startTrimIsImplicit(audioFirst[i])
             lanes.append(Lane(name: "audio\(i)", output: audioOutputs[i], input: input, writer: writer,
-                              first: audioFirst[i]))
+                              first: audioFirst[i],
+                              mapSample: dropStartTrim ? { @Sendable sample in
+                                  CMRemoveAttachment(sample, key: kCMSampleBufferAttachmentKey_TrimDurationAtStart)
+                                  return sample
+                              } : nil))
         }
 
         let group = DispatchGroup()
@@ -670,17 +779,20 @@ public enum Pipeline {
         writer.endSession(atSourceTime: sessionEnd)
         await writer.finishWriting()
         guard writer.status == .completed else {
-            throw PipelineError.writeFailed(writer.error?.localizedDescription ?? "writer ended in status \(writer.status.rawValue)")
+            throw WriteErrors.classify(writer.error, folder: p.destination.deletingLastPathComponent(),
+                                       detail: writer.error?.localizedDescription ?? "writer ended in status \(writer.status.rawValue)")
         }
+        p.log.emit(.read, "Read \(Readable.count(framesRead)) video frames\(audioInputs.isEmpty ? "" : " and \(audioInputs.count) audio track(s)") from the source; wrote \(Readable.count(framesAppended)) frames")
         try hooks?.afterFinish?()
         if Task.isCancelled { throw PipelineError.cancelled }
 
         // --- Verify from disk ---
         let verified = try await verify(part: part, p: p, candidate: candidate, expected: expected,
                                         expectedFrames: expectedWritten,
-                                        expectedSize: geometry.map { ($0.outW, $0.outH) })
+                                        expectedSize: geometry.map { ($0.outW, $0.outH) }, rate: rate)
 
         try publish(part: part, destination: p.destination, overwrite: p.overwrite)
+        p.log.emit(.publish, "Published \(p.destination.path)")
         succeeded = true
         gate.report(1, force: true)
 
@@ -688,15 +800,20 @@ public enum Pipeline {
             outputURL: p.destination,
             framesWritten: framesAppended,
             sourceDuration: report.duration,
-            writtenDuration: verified,
+            writtenDuration: verified.duration,
             pixelFormat: candidate.osType,
             audioPassedThrough: !audioInputs.isEmpty && !p.audioPlans.contains { $0.aac != nil },
             assumedColorFields: assumed,
+            assumedColorValues: assumedValues,
             conformDuplicated: duplicated,
             conformDropped: dropped,
             audioTranscoded: p.audioPlans.contains { $0.aac != nil },
             videoCopied: false,
-            warnings: p.warnings
+            warnings: p.warnings,
+            bitrateMbps: rate?.bitrateMbps,
+            keyframeIntervalFrames: rate?.keyframeFrames,
+            measuredBitrateMbps: verified.measuredBitrateMbps,
+            maxKeyframeDistanceFrames: verified.maxKeyframeDistance
         )
     }
 
@@ -714,7 +831,7 @@ public enum Pipeline {
         } catch let error as PipelineError {
             throw error
         } catch {
-            throw PipelineError.writeFailed(error.localizedDescription)
+            throw WriteErrors.classify(error, folder: destination.deletingLastPathComponent(), detail: "cannot move the finished file into place")
         }
     }
 
@@ -727,29 +844,47 @@ public enum Pipeline {
         func outputTime(_ k: Int) -> CMTime { sampler.outputTime(k) }
     }
 
-    /// Output PTS of the video track in decode order as the reader hands them out.
-    private static func readVideoPTS(_ track: AVAssetTrack, in asset: AVAsset) throws -> [CMTime] {
+    /// One presented video sample as the reader hands it out.
+    struct ReadSample { var pts: CMTime; var isSync: Bool; var bytes: Int }
+
+    /// Presented samples of the video track (decode order as delivered), with their sync flag and size.
+    private static func readVideoSamples(_ track: AVAssetTrack, in asset: AVAsset) throws -> [ReadSample] {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         reader.add(output)
         guard reader.startReading() else {
             throw PipelineError.readerFailed(reader.error?.localizedDescription ?? "cannot read back output")
         }
-        var pts: [CMTime] = []
+        var samples: [ReadSample] = []
         while let buffer = output.copyNextSampleBuffer() {
-            if CMSampleBufferGetNumSamples(buffer) > 0 { pts.append(CMSampleBufferGetPresentationTimeStamp(buffer)) }
+            guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+            var sync = true
+            if let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[CFString: Any]],
+               let first = attachments.first, (first[kCMSampleAttachmentKey_NotSync] as? Bool) == true {
+                sync = false
+            }
+            samples.append(ReadSample(pts: CMSampleBufferGetPresentationTimeStamp(buffer), isSync: sync,
+                                      bytes: CMSampleBufferGetTotalSampleSize(buffer)))
         }
         guard reader.status == .completed else {
             throw PipelineError.readerFailed(reader.error?.localizedDescription ?? "output read-back did not complete")
         }
-        return pts
+        return samples
+    }
+
+    /// What the verification measured on the finished file.
+    struct Verified {
+        var duration: Double
+        var measuredBitrateMbps: Double?
+        var maxKeyframeDistance: Int?
     }
 
     /// Re-reads the finished part file. Returns the verified video duration.
     private static func verify(part: URL, p: Prepared, candidate: PixelFormatCandidate,
                                expected: (primaries: String?, transfer: String?, matrix: String?),
                                expectedFrames: Int,
-                               expectedSize: (width: Int, height: Int)?) async throws -> Double {
+                               expectedSize: (width: Int, height: Int)?,
+                               rate: RateControl.Resolved?) async throws -> Verified {
         let recipe = p.recipe, report = p.report
         let output = AVURLAsset(url: part)
         guard let track = try await output.loadTracks(withMediaType: .video).first else {
@@ -780,16 +915,18 @@ public enum Pipeline {
         }
 
         // Frame count: what a reader actually delivers.
-        let written = try readVideoPTS(track, in: output).sorted { CMTimeCompare($0, $1) < 0 }
+        let samples = try readVideoSamples(track, in: output).sorted { CMTimeCompare($0.pts, $1.pts) < 0 }
+        let written = samples.map(\.pts)
         guard written.count == expectedFrames else {
             throw PipelineError.frameCountMismatch(appended: expectedFrames, written: written.count)
         }
+        p.log.emit(.verify, "Output codec, chroma and bit depth are as asked; \(Readable.count(written.count)) frames read back, as written")
         // Conform: every written frame sits at exactly k/fps from the first.
-        if let rate = p.conform, let first = written.first {
+        if let conformRate = p.conform, let first = written.first {
             for (k, pts) in written.enumerated() {
-                guard CMTimeCompare(exactDifference(pts, first), rate.instant(k)) == 0 else {
+                guard CMTimeCompare(exactDifference(pts, first), conformRate.instant(k)) == 0 else {
                     throw PipelineError.conformMismatch(
-                        "frame \(k) is at \(exactDifference(pts, first).seconds) s, expected \(rate.instant(k).seconds) s")
+                        "frame \(Readable.count(k)) is at \(Readable.seconds(exactDifference(pts, first).seconds)), expected \(Readable.seconds(conformRate.instant(k).seconds))")
                 }
             }
         }
@@ -805,6 +942,24 @@ public enum Pipeline {
         guard abs(writtenDuration - expectedDuration) <= tolerance else {
             throw PipelineError.durationMismatch(source: expectedDuration, written: writtenDuration)
         }
+        p.log.emit(.verify, "Video duration \(Readable.seconds(writtenDuration)) matches the source window (\(Readable.milliseconds(tolerance)) allowed)")
+
+        // Key frames (H.264 / HEVC): the longest distance between consecutive sync samples, presentation order.
+        var maxKeyframeDistance: Int?
+        if let rate {
+            let syncIndices = samples.indices.filter { samples[$0].isSync }
+            var longest = 0
+            for (a, b) in zip(syncIndices, syncIndices.dropFirst()) { longest = max(longest, b - a) }
+            maxKeyframeDistance = longest
+            guard longest + (p.hooks?.keyframeGapSkew ?? 0) <= rate.keyframeFrames else {
+                throw PipelineError.keyframeIntervalExceeded(maxFrames: longest + (p.hooks?.keyframeGapSkew ?? 0), allowedFrames: rate.keyframeFrames)
+            }
+            p.log.emit(.verify, "Key frames: \(Readable.count(syncIndices.count)) in the output, the longest gap is \(Readable.count(longest)) frames (at most \(Readable.count(rate.keyframeFrames)) asked for)")
+        }
+        var measuredBitrate: Double?
+        if writtenDuration > 0 {
+            measuredBitrate = Double(samples.reduce(0) { $0 + $1.bytes }) * 8 / writtenDuration / 1_000_000
+        }
 
         // Color tags: fail closed — compared field by field, nil included.
         let actual = VideoColorFacts(format)
@@ -819,16 +974,19 @@ public enum Pipeline {
         guard actual.range == candidate.range else {
             throw PipelineError.colorTagsMismatch(field: "range", expected: candidate.range, actual: actual.range)
         }
+        p.log.emit(.verify, "Colour tags primaries/transfer/matrix/range in the file are the ones that were asked for")
 
         try await verifyAudio(output: output, p: p)
-        return writtenDuration
+        p.log.emit(.verify, p.audioPlans.isEmpty ? "No audio tracks, none expected" : "Audio: \(p.audioPlans.count) track(s) present with the expected codec and length")
+        if let measuredBitrate { p.log.emit(.verify, "Measured average video bitrate \(Readable.mbps(measuredBitrate)) (informational)") }
+        return Verified(duration: writtenDuration, measuredBitrateMbps: measuredBitrate, maxKeyframeDistance: maxKeyframeDistance)
     }
 
     /// Audio: every source track present, the right codec, the right length.
     private static func verifyAudio(output: AVURLAsset, p: Prepared) async throws {
         let outAudio = try await output.loadTracks(withMediaType: .audio)
         guard outAudio.count == p.audioPlans.count else {
-            throw PipelineError.audioMismatch("output has \(outAudio.count) audio tracks, expected \(p.audioPlans.count)")
+            throw PipelineError.audioMismatch("the output has \(outAudio.count) audio track(s), \(p.audioPlans.count) expected")
         }
         for (plan, outTrack) in zip(p.audioPlans, outAudio) {
             let (outFormats, outRange) = try await outTrack.load(.formatDescriptions, .timeRange)
@@ -836,12 +994,12 @@ public enum Pipeline {
             let outSubtype = CMFormatDescriptionGetMediaSubType(outFormat)
             let wantSubtype = plan.aac != nil ? kAudioFormatMPEG4AAC : CMFormatDescriptionGetMediaSubType(plan.format)
             guard outSubtype == wantSubtype else {
-                throw PipelineError.audioMismatch("audio codec \(fourccString(outSubtype)), expected \(fourccString(wantSubtype))")
+                throw PipelineError.audioMismatch("the output audio codec is \(fourccString(outSubtype)), expected \(fourccString(wantSubtype))")
             }
             if let aac = plan.aac {
                 let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(outFormat)?.pointee
                 guard Int(asbd?.mChannelsPerFrame ?? 0) == aac.channels, asbd?.mSampleRate == aac.sampleRate else {
-                    throw PipelineError.audioMismatch("AAC output is \(asbd?.mChannelsPerFrame ?? 0) ch at \(asbd?.mSampleRate ?? 0) Hz, expected \(aac.channels) ch at \(aac.sampleRate) Hz")
+                    throw PipelineError.audioMismatch("the AAC output has \(asbd?.mChannelsPerFrame ?? 0) channel(s) at \(Readable.hertz(asbd?.mSampleRate ?? 0)), expected \(aac.channels) at \(Readable.hertz(aac.sampleRate))")
                 }
             }
             if p.window.isTrimmed {
@@ -856,15 +1014,17 @@ public enum Pipeline {
                 guard abs(Double(decoded.frames + (p.hooks?.audioFrameSkew ?? 0)) - expectedFrames) <= 1 else {
                     if plan.aac == nil { throw PipelineError.audioTrimRequiresTranscode(format: plan.codec) }
                     throw PipelineError.audioMismatch(
-                        "trimmed AAC has \(decoded.frames) frames, expected \(expectedFrames) (±1)")
+                        "the trimmed AAC has \(Readable.count(decoded.frames)) samples, expected \(Readable.count(expectedFrames)) (one sample of slack)")
                 }
             } else {
                 let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(plan.format)?.pointee
                 let packet = Double(max(asbd?.mFramesPerPacket ?? 1, 1)) / plan.sampleRate
                 let delta = abs(outRange.duration.seconds - plan.duration.seconds)
                 guard delta <= max(packet, plan.aac != nil ? 2048 / plan.sampleRate : 0) else {
+                    let allowed = max(packet, plan.aac != nil ? 2048 / plan.sampleRate : 0)
                     throw PipelineError.audioMismatch(
-                        "duration \(outRange.duration.seconds) s vs source \(plan.duration.seconds) s (allowed \(packet) s)")
+                        "the copied audio is \(Readable.difference(outRange.duration.seconds - plan.duration.seconds)) "
+                        + "(\(Readable.seconds(outRange.duration.seconds)) against \(Readable.seconds(plan.duration.seconds))); \(Readable.milliseconds(allowed)) is allowed")
                 }
             }
         }
@@ -961,6 +1121,10 @@ public enum Pipeline {
                 try? fm.removeItem(at: part)
             }
         }
+        p.log.emit(.plan, Self.describe(recipe: recipe, assumed: [:], assumedLabel: nil))
+        p.log.emit(.filter, "Filter chain bypassed: the compressed video is copied, not decoded")
+        p.log.emit(.encode, "No encoder: the compressed video samples are copied untouched (\(sourceCodec))")
+        p.log.emit(.write, "Exporting into \(part.path) (renamed to \(p.destination.lastPathComponent) only after verification)")
         let gate = ProgressGate(p.progress)
         job.markStarted()
         job.onStop { box.session.cancelExport() }
@@ -968,13 +1132,20 @@ public enum Pipeline {
             try await runExport(box, to: part, as: recipe.container.fileType, gate: gate)
         } catch {
             if job.userCancelled || Task.isCancelled { throw PipelineError.cancelled }
-            throw PipelineError.writeFailed(error.localizedDescription)
+            throw WriteErrors.classify(error, folder: p.destination.deletingLastPathComponent(), detail: error.localizedDescription)
         }
         if job.userCancelled || Task.isCancelled { throw PipelineError.cancelled }
         try p.hooks?.afterFinish?()
 
+        // A trimmed export is verified (and presents) by decoded samples and is correct as written; see `AudioEditPatch`.
+        let repaired = window.isTrimmed ? 0 : try await AudioEditPatch.restoreImplicitPriming(of: part)
+        if repaired > 0 {
+            p.log.emit(.write, "Stated the AAC priming in the edit list of \(repaired) audio track(s) (the export declared the track about 44 ms short: it left the priming implicit, which AVFoundation removes a second time)")
+        }
+        p.log.emit(.verify, "Copied samples are byte-identical to the source; frame count, size, colour description and audio checked")
         let verified = try await verifyRemux(part: part, p: p, sourceCodec: sourceCodec)
         try publish(part: part, destination: p.destination, overwrite: p.overwrite)
+        p.log.emit(.publish, "Published \(p.destination.path)")
         succeeded = true
         gate.report(1, force: true)
 

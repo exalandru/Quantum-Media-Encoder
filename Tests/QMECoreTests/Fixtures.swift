@@ -23,6 +23,8 @@ struct ClipSpec {
     var optimizeForNetwork = false
     /// `kCVImageBufferChromaLocation_*` attached to every source frame (the encoder may write it into the file).
     var chromaLocation: String? = nil
+    /// Random-noise frames instead of flat ones (incompressible: a big file from few frames).
+    var noise = false
 }
 
 let tags709 = (primaries: AVVideoColorPrimaries_ITU_R_709_2,
@@ -39,7 +41,17 @@ private func makeVideoSample(index: Int, spec: ClipSpec) throws -> CMSampleBuffe
     else { throw FixtureError(message: "pixel buffer") }
     CVPixelBufferLockBaseAddress(pb, [])
     if let base = CVPixelBufferGetBaseAddress(pb) {
-        memset(base, Int32((index * 7) % 256), CVPixelBufferGetBytesPerRow(pb) * spec.height)
+        if spec.noise {
+            var state = UInt64(index) &* 0x9E37_79B9_7F4A_7C15 | 1
+            let words = CVPixelBufferGetBytesPerRow(pb) * spec.height / 8
+            let p = base.assumingMemoryBound(to: UInt64.self)
+            for i in 0..<words {
+                state ^= state << 13; state ^= state >> 7; state ^= state << 17
+                p[i] = state
+            }
+        } else {
+            memset(base, Int32((index * 7) % 256), CVPixelBufferGetBytesPerRow(pb) * spec.height)
+        }
     }
     CVPixelBufferUnlockBaseAddress(pb, [])
     if let loc = spec.chromaLocation {

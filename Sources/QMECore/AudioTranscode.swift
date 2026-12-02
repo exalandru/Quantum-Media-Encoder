@@ -222,6 +222,28 @@ enum AudioPlanner {
         return inputs
     }
 
+    /// True when the start trim on this track's first copied packet is only AVFoundation's own implicit AAC
+    /// priming, not something the file states.
+    ///
+    /// Measured (a L-SMASH-made MP4 and the same media as fragmented MP4; `probe` in the R1a report): when the
+    /// file has no authoritative priming information (no edit list that skips into the media, no `roll` sample
+    /// group) the reader still presents the track without its first 2112 samples, by attaching
+    /// `TrimDurationAtStart = 2112` to the first buffer and marking it
+    /// `IsGradualDecoderRefreshAuthoritative = 0`. `AVAssetWriter` honours that trim when it is copied by
+    /// shortening the output's edit list by 2112 samples without starting the edit inside the media, and
+    /// AVFoundation then removes the implicit priming once more when it reads the copy: the copy presents
+    /// 2 × 2112 samples (44 ms) less than the source. With an authoritative source (iPhone, Apple encoders,
+    /// AVAssetWriter files: flag = 1) the writer writes the skip into the edit list and everything matches.
+    /// So the trim is dropped from the copy exactly when it is not authoritative: the copy then carries the
+    /// same lack of information as the source and is presented identically.
+    static func startTrimIsImplicit(_ first: CMSampleBuffer?) -> Bool {
+        guard let first,
+              CMGetAttachment(first, key: kCMSampleBufferAttachmentKey_TrimDurationAtStart, attachmentModeOut: nil) != nil,
+              let flag = CMGetAttachment(first, key: "IsGradualDecoderRefreshAuthoritative" as CFString, attachmentModeOut: nil)
+        else { return false }
+        return (flag as? NSNumber)?.boolValue == false
+    }
+
     /// One reader for all audio tracks. A trim window is applied as the reader's
     /// time range: the reader clips the first and last packet with the
     /// `TrimDurationAtStart/End` sample attachments, which AVAssetWriter honours

@@ -245,11 +245,19 @@ public struct Recipe: Codable, Sendable, Equatable {
     public var size: OutputSize?
     /// How the cropped source is placed into `size`. Meaningless without `size`.
     public var fit: FitMode
+    /// H.264 / HEVC average bitrate in Mb/s (0.5…800). Nil = auto (`RateControl.autoBitrateMbps`).
+    /// Refused (typed) for ProRes and `copyVideo`: they have no rate control.
+    public var bitrateMbps: Double?
+    /// H.264 / HEVC maximum key-frame interval in seconds (0.1…60). Nil = auto = 2 s. Same refusal as the bitrate.
+    public var keyframeIntervalSeconds: Double?
 
     public init(container: OutputContainer, codec: OutputCodec, audio: AudioMode = .passthrough,
                 colorTags: ColorTags = ColorTags(), conformFPS: Double? = nil,
                 crop: Crop? = nil, size: OutputSize? = nil, fit: FitMode = .fit,
-                trim: Trim? = nil, copyVideo: Bool = false) {
+                trim: Trim? = nil, copyVideo: Bool = false,
+                bitrateMbps: Double? = nil, keyframeIntervalSeconds: Double? = nil) {
+        self.bitrateMbps = bitrateMbps
+        self.keyframeIntervalSeconds = keyframeIntervalSeconds
         self.container = container
         self.codec = codec
         self.audio = audio
@@ -263,10 +271,10 @@ public struct Recipe: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case container, codec, audio, colorTags, conformFPS, crop, size, fit, trim, copyVideo
+        case container, codec, audio, colorTags, conformFPS, crop, size, fit, trim, copyVideo, bitrateMbps, keyframeIntervalSeconds
     }
 
-    /// Older recipes (E1) have no geometry keys: they decode as identity.
+    /// Older recipes have no geometry, trim, copy or rate-control keys: they decode as identity / auto.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         container = try c.decode(OutputContainer.self, forKey: .container)
@@ -279,6 +287,8 @@ public struct Recipe: Codable, Sendable, Equatable {
         fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? .fit
         trim = try c.decodeIfPresent(Trim.self, forKey: .trim)
         copyVideo = try c.decodeIfPresent(Bool.self, forKey: .copyVideo) ?? false
+        bitrateMbps = try c.decodeIfPresent(Double.self, forKey: .bitrateMbps)
+        keyframeIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .keyframeIntervalSeconds)
     }
 }
 

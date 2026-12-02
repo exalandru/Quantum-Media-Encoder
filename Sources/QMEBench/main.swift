@@ -10,6 +10,8 @@ import QMECore
 //       [--crop l,r,t,b] [--size WxH] [--fit fit|fill|stretch] [--matrix 709|601]
 //       [--trim start,duration] [--conform 23.976|24|25|29.97|30|50|59.94|60]
 //       [--audio copy|passthrough|none|aac:<kbps>]   (--codec copy = rewrap the compressed video)
+//       [--bitrate <Mb/s>] [--keyframe <seconds>]   (H.264 / HEVC only; default: auto bitrate, 2 s)
+//       [--events]   (print the engine event log to stderr as it happens)
 //   qmebench version
 
 func fail(_ message: String, _ code: Int32 = 1) -> Never {
@@ -146,6 +148,16 @@ case "convert":
         default: fail("--matrix expects 709|601")
         }
     }
+    var bitrateMbps: Double?
+    if let raw = flags["bitrate"] {
+        guard let value = Double(raw) else { fail("--bitrate expects Mb/s (e.g. 12.5)") }
+        bitrateMbps = value
+    }
+    var keyframeSeconds: Double?
+    if let raw = flags["keyframe"] {
+        guard let value = Double(raw) else { fail("--keyframe expects seconds (e.g. 2)") }
+        keyframeSeconds = value
+    }
     let recipe = Recipe(
         container: container,
         codec: codec,
@@ -156,16 +168,32 @@ case "convert":
         size: size,
         fit: fit,
         trim: trim,
-        copyVideo: copyVideo
+        copyVideo: copyVideo,
+        bitrateMbps: bitrateMbps,
+        keyframeIntervalSeconds: keyframeSeconds
     )
     do {
+        var sink: (@Sendable (PipelineEvent) -> Void)?
+        if flags["events"] != nil {
+            sink = { @Sendable (event: PipelineEvent) in
+                let line = "[" + event.stage.rawValue + "] " + event.message + "\n"
+                FileHandle.standardError.write(Data(line.utf8))
+            }
+        }
         let result = try await Pipeline.convert(url: sourceURL, recipe: recipe, destination: destination,
-                                                  overwrite: flags["overwrite"] != nil)
-        let assumed = result.assumedColorFields.isEmpty ? "none" : result.assumedColorFields.joined(separator: ",")
+                                                  overwrite: flags["overwrite"] != nil, events: sink)
+        let assumed = result.assumedColorFields.isEmpty ? "none"
+            : result.assumedColorFields.map { "\($0)=\(result.assumedColorValues[$0] ?? "?")" }.joined(separator: ",")
         print("OK frames=\(result.framesWritten) source=\(String(format: "%.2f", result.sourceDuration))s written=\(String(format: "%.2f", result.writtenDuration))s audio=\(result.audioPassedThrough) out=\(result.outputURL.path) assumed=\(assumed) audioTranscoded=\(result.audioTranscoded) videoCopied=\(result.videoCopied) dup=\(result.conformDuplicated) drop=\(result.conformDropped)")
+        if let target = result.bitrateMbps {
+            let measured: String = result.measuredBitrateMbps.map { Readable.mbps($0) } ?? "n/a"
+            let every = result.keyframeIntervalFrames ?? 0
+            let gap = result.maxKeyframeDistanceFrames ?? 0
+            print("RATE target=\(Readable.mbps(target)) measured=\(measured) keyframeEvery=\(every)f longestGap=\(gap)f")
+        }
         for warning in result.warnings { print("WARNING \(warning)") }
     } catch {
-        fail("convert failed: \(error.localizedDescription) [\(error)]", 2)
+        fail("convert failed: \(error.localizedDescription)", 2)
     }
 case "syncwitness":
     // qmebench syncwitness --seconds 1800 --fps 25 [--audio copy|aac:<kbps>] [--dir <scratch dir>]

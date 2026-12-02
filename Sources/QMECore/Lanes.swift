@@ -164,7 +164,8 @@ final class Lane: @unchecked Sendable {
                     outgoingHead += 1
                     if outgoingHead == outgoing.count { outgoing.removeAll(keepingCapacity: true); outgoingHead = 0 }
                     guard input.append(sample) else {
-                        job.fail(PipelineError.writeFailed("append refused by writer: " + (writerError ?? "unknown")))
+                        job.fail(WriteErrors.classify(writer.error, folder: writer.outputURL.deletingLastPathComponent(),
+                                                      detail: "append refused by the writer"))
                         finish(group)
                         return
                     }

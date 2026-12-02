@@ -527,7 +527,7 @@ final class E3Tests: XCTestCase {
         skewed.pts[3] = exact(3 * 4 + 1, 100)
         let off = url("v-off.mov")
         try await makeTimedClip(at: off, skewed)
-        await assertThrows(.conformMismatch("frame 3 is at 0.13 s, expected 0.12 s")) {
+        await assertThrows(.conformMismatch("frame 3 is at 0.130 s, expected 0.120 s")) {
             _ = try await Pipeline.run(url: source, recipe: Recipe(container: .mov, codec: .proRes422HQ, audio: .none, conformFPS: 25),
                                        destination: dest, overwrite: false, progress: nil, hooks: swapIn(off))
         }

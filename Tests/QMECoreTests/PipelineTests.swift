@@ -657,20 +657,15 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(report.transfer)
         XCTAssertNil(report.matrix)
 
-        // Silent recipe + untagged source: refused (AVFoundation would invent tags).
-        let before = listing(dir)
-        await assertThrows(.colorTagsIncomplete(missing: ["primaries", "transfer", "matrix"])) {
-            _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
-                                           destination: self.url("u.mov"))
-        }
-        // Partial declaration on an untagged source: the unknown rest is named.
-        await assertThrows(.colorTagsIncomplete(missing: ["transfer", "matrix"])) {
-            _ = try await Pipeline.convert(
-                url: source,
-                recipe: Recipe(container: .mov, codec: .h264, colorTags: ColorTags(primaries: tags709.primaries)),
-                destination: self.url("u.mov"))
-        }
-        assertNoNewFiles(before)
+        // Silent recipe + untagged source (160x96, below 720): since R1a the engine assumes BT.601 (SD rule)
+        // and says so; it no longer refuses.
+        XCTAssertEqual(report.assumedColorFields, ["primaries", "transfer", "matrix"])
+        let assumedOut = url("assumed.mov")
+        let assumedResult = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
+                                                       destination: assumedOut)
+        XCTAssertEqual(assumedResult.assumedColorFields, ["primaries", "transfer", "matrix"])
+        let assumedFacts = try await readFacts(assumedOut)
+        XCTAssertEqual(assumedFacts.tags.matrix, AVVideoYCbCrMatrix_ITU_R_601_4)
 
         // Fully declared: written and verified.
         let out = url("declared.mov")
@@ -729,18 +724,6 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.assumedColorFields, ["transfer", "matrix"])
         let tags = try await readFacts(out).tags
         XCTAssertEqual(tags.primaries, tags709.primaries, "declared primaries carried")
-    }
-
-    func testUntaggedSDSourceStillRefused() async throws {
-        let source = try await makeSource("untagged-sd.mov") {
-            $0.tags = nil; $0.width = 640; $0.height = 360
-        }
-        let before = listing(dir)
-        await assertThrows(.colorTagsIncomplete(missing: ["primaries", "transfer", "matrix"])) {
-            _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .h264),
-                                           destination: self.url("out.mov"))
-        }
-        assertNoNewFiles(before)
     }
 
     func testFullyTaggedSourceAssumesNothing() async throws {
