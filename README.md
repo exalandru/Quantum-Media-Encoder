@@ -1,6 +1,6 @@
 # Quantum Media Encoder
 
-![The queue, one job encoding and three verified](assets/screenshots/queue.png)
+![The queue, one job encoding, one waiting and the finished ones verified](assets/screenshots/queue.png)
 
 Quantum Media Encoder (QME) is a native macOS video encoder in the spirit of Apple Compressor: drop your clips, pick a
 preset, start the queue. It turns camera files, phone footage and NLE exports into ProRes masters or H.264 / HEVC
