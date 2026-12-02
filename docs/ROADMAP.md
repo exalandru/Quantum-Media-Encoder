@@ -115,9 +115,10 @@ sandbox redesign of watch folders); Developer ID notarization (v1 ships
 ad-hoc signed, decision 2026-12-02); preset import/export (hidden in v1,
 decision 2026-12-02).
 
-## R1 — v1 release (decided 2026-12-02)
+## R1 — v1 release (decided 2026-12-02) — delivered (R1a engine, R1b app)
 
-Found by running the 1.0.0 build on real files. Everything below is v1:
+Found by running the 1.0.0 build on real files. Everything below is v1 and is in the tree;
+what remains for the release is the acceptance week below, on real work:
 
 - **Audio copy of AAC without an edit list**: the output loses the 2112-sample
   priming twice (MP4 1080p25, source 50.323 s, output 50.279 s) and the job

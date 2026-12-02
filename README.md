@@ -18,23 +18,31 @@ deliverables, using the hardware encoders of your Mac. Nothing is uploaded and t
   - **Trim** with In and Out points on a filmstrip, frame-accurate, audio cut to the sample.
   - **Frame rate**: keep the source timing, or conform variable frame rate footage (iPhone) to a constant rate.
   - **Size & crop**: a new width and height with *Fit*, *Fill* or *Stretch*, and a crop on each edge.
-  - **Colour**: keep the source's colour tags or declare them yourself.
+  - **Bitrate and keyframes** for H.264 and HEVC: leave them on auto (the inspector shows the value that will be
+    written for that clip) or set your own.
+  - **Colour**: keep the source's colour tags or declare them yourself. Untagged clips are read as BT.709 in HD and
+    BT.601 below, and the card says so.
   - **Audio**: copy it untouched, convert it to AAC, or drop it.
   - **Copy video**: rewrap the video without re-encoding it, to trim or change container in seconds.
 - **Start the queue and walk away.** Jobs run one at a time, in order. Pause whenever you like, and switch on
-  **Keep Mac awake** so a long queue does not stop when the Mac goes idle. The queue is still there after you quit.
+  **Keep Mac awake** so a long queue does not stop when the Mac goes idle. The queue is still there after you quit,
+  and a job interrupted by a crash simply goes back to waiting.
 - **Trust the result.** Every output is checked when it finishes: its frame count must match the source and its colour
   tags must be the ones announced, or the job fails and says why. A cancelled or failed job never leaves a half-written
   file behind, and your originals are never touched. Outputs land next to each source as `name – preset.ext`, or in a
   folder you choose.
+- **See what happened.** Every job keeps a Diagnostics log of its last run: what was read, how it was encoded, each
+  check that passed, or where and why it failed. One click copies it for a bug report.
 
 | Drop to start | Fine-tune a job |
 |---|---|
-| ![Empty window with the preset picker](assets/screenshots/empty.png) | ![The inspector resizing a job to 1080p](assets/screenshots/inspector.png) |
+| ![Empty window with the preset picker](assets/screenshots/empty.png) | ![The inspector on an H.264 job, bitrate and keyframes on auto](assets/screenshots/inspector.png) |
 
 | Import a folder | Manage presets |
 |---|---|
 | ![Choosing which files of a folder to queue](assets/screenshots/import-folder.png) | ![The preset manager with a user preset](assets/screenshots/presets.png) |
+
+![The Diagnostics log of a finished job](assets/screenshots/diagnostics.png)
 
 ## Requirements
 
