@@ -575,6 +575,7 @@ public enum Pipeline {
         } catch {
             throw WriteErrors.classify(error, folder: p.destination.deletingLastPathComponent(), detail: "cannot create the output file")
         }
+        if let scale = AudioPlanner.movieTimeScale(for: p.audioPlans) { writer.movieTimeScale = scale }
         p.log.emit(.write, "Opened \(part.path) (renamed to \(p.destination.lastPathComponent) only after verification)")
 
         let dimensions = sourceFormat.videoDimensions
@@ -1015,6 +1016,16 @@ public enum Pipeline {
                     if plan.aac == nil { throw PipelineError.audioTrimRequiresTranscode(format: plan.codec) }
                     throw PipelineError.audioMismatch(
                         "the trimmed AAC has \(Readable.count(decoded.frames)) samples, expected \(Readable.count(expectedFrames)) (one sample of slack)")
+                }
+            } else if plan.aac == nil, let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(plan.format)?.pointee,
+                      pcm.mFormatID == kAudioFormatLinearPCM, pcm.mFramesPerPacket == 1 {
+                // LPCM: compare sample counts exactly. The track time range is truncated to the
+                // movie timescale (1/600 s) and can read up to ~1.7 ms short of a complete copy.
+                let sourceFrames = try AudioPlanner.storedFrameCount(of: plan.track, in: p.asset)
+                let outFrames = try AudioPlanner.storedFrameCount(of: outTrack, in: output) + (p.hooks?.audioFrameSkew ?? 0)
+                guard outFrames == sourceFrames else {
+                    throw PipelineError.audioMismatch(
+                        "the copied LPCM audio has \(Readable.count(outFrames)) samples, the source \(Readable.count(sourceFrames)); every sample must be copied")
                 }
             } else {
                 let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(plan.format)?.pointee

@@ -832,4 +832,58 @@ final class E3Tests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Untrimmed LPCM passthrough keeps every sample (track time ranges are only 1/600 s precise)
+
+    /// 16-bit mono LPCM source of exactly `samples` samples (not a multiple of rate / 600) and a longer video.
+    private func makePCMSource(_ name: String, rate: Int, samples: Int, container: AVFileType) async throws -> URL {
+        var spec = TimedClipSpec.cfr(count: 130, num: 30, den: 1)
+        spec.fileType = container
+        // + 0.5 so Int(seconds * rate) in the fixture lands on `samples` whatever the rounding.
+        spec.audio = TimedAudio(rate: rate, channels: 1, seconds: (Double(samples) + 0.5) / Double(rate))
+        let u = url(name)
+        try await makeTimedClip(at: u, spec)
+        return u
+    }
+
+    private func storedFrames(_ file: URL) async throws -> Int {
+        let asset = AVURLAsset(url: file)
+        let track = try await asset.loadTracks(withMediaType: .audio)[0]
+        return try AudioPlanner.storedFrameCount(of: track, in: asset)
+    }
+
+    func testUntrimmedLPCMPassthroughKeepsEverySampleWhenTheCountIsNotAMultipleOfRateOver600() async throws {
+        // 130048 @ 32 kHz is the real Candle Hall.mov; 144015 @ 48 kHz is another odd count (80 samples per 1/600 s).
+        for (rate, samples) in [(32_000, 130_048), (48_000, 144_015)] {
+            XCTAssertNotEqual(samples % (rate / 600), 0)
+            for (label, container) in [("mov", OutputContainer.mov), ("mp4", OutputContainer.mp4)] {
+                let source = try await makePCMSource("pcm-\(rate)-src-\(label).mov", rate: rate, samples: samples, container: .mov)
+                let sourceFrames = try await storedFrames(source)
+                XCTAssertEqual(sourceFrames, samples, "fixture")
+                let out = url("pcm-\(rate)-\(label).\(label)")
+                let result = try await Pipeline.convert(
+                    url: source, recipe: Recipe(container: container, codec: .h264, audio: .passthrough), destination: out)
+                XCTAssertTrue(result.audioPassedThrough, "\(rate) \(label)")
+                let written = try await storedFrames(out)
+                XCTAssertEqual(written, samples, "\(rate) Hz \(label): every source sample is in the output")
+            }
+        }
+    }
+
+    func testUntrimmedLPCMVerificationStillRefusesAMissingSample() async throws {
+        for (label, container) in [("mov", OutputContainer.mov), ("mp4", OutputContainer.mp4)] {
+            let source = try await makePCMSource("pcm-skew-src-\(label).mov", rate: 32_000, samples: 130_048, container: .mov)
+            var hooks = PipelineHooks()
+            hooks.audioFrameSkew = -1
+            let recipe = Recipe(container: container, codec: .h264, audio: .passthrough)
+            do {
+                _ = try await Pipeline.run(url: source, recipe: recipe, destination: url("pcm-skew.\(label)"),
+                                           overwrite: false, progress: nil, hooks: hooks)
+                XCTFail("a single missing sample must be refused (\(label))")
+            } catch PipelineError.audioMismatch(let message) {
+                XCTAssertTrue(message.contains("LPCM") && message.contains("samples"), message)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url("pcm-skew.\(label)").path), "no output published")
+        }
+    }
 }

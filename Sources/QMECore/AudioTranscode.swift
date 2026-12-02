@@ -267,6 +267,46 @@ enum AudioPlanner {
         return (reader, outputs)
     }
 
+    /// Movie timescale that lets every passthrough LPCM track's edit be sample-exact. The writer's
+    /// default (600) truncates the edit duration to 1/600 s, which cuts up to 1.7 ms (e.g. 21 of
+    /// 130048 samples at 32 kHz) off the end of the audio on playback. The LCM of 600 and the
+    /// integer sample rates keeps the common 600 grid; nil = leave the writer's default.
+    static func movieTimeScale(for plans: [AudioTrackPlan]) -> Int32? {
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
+        var scale = 600
+        var any = false
+        for plan in plans where plan.aac == nil {
+            guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(plan.format)?.pointee,
+                  asbd.mFormatID == kAudioFormatLinearPCM else { continue }
+            let rate = Int(plan.sampleRate)
+            guard rate > 0, Double(rate) == plan.sampleRate else { return nil }
+            scale = scale / gcd(scale, rate) * rate
+            guard scale <= 1_000_000 else { return nil }
+            any = true
+        }
+        return any ? Int32(scale) : nil
+    }
+
+    /// Frames `track` presents, counted from the undecoded samples the reader delivers (it
+    /// applies the edit list: with a 1/600 s movie timescale, 130048 stored samples at 32 kHz
+    /// read back as 130027, measured). For LPCM (one frame per packet) this is exact; the
+    /// track time range is not.
+    static func storedFrameCount(of track: AVAssetTrack, in asset: AVAsset) throws -> Int {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        guard reader.canAdd(output) else { throw PipelineError.readerFailed("cannot read the audio samples") }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw PipelineError.readerFailed(reader.error?.localizedDescription ?? "cannot read audio samples")
+        }
+        var frames = 0
+        while let buffer = output.copyNextSampleBuffer() { frames += CMSampleBufferGetNumSamples(buffer) }
+        guard reader.status == .completed else {
+            throw PipelineError.readerFailed(reader.error?.localizedDescription ?? "audio read did not complete")
+        }
+        return frames
+    }
+
     /// Frames a decoded read of `track` delivers, and the rate they are at.
     static func decodedFrameCount(of track: AVAssetTrack, in asset: AVAsset) throws -> (frames: Int, rate: Double) {
         let reader = try AVAssetReader(asset: asset)
