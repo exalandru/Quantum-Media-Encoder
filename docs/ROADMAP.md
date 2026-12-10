@@ -10,7 +10,7 @@ UI phases are gated on approved mockups: mockups are the contract.
 `.hermes/mockups/qme-main.html` + sheets: queue window (drop zone, large
 thumbnails, per-job hover overlays, progress/tags), Recipe inspector (codec +
 profile + size/crop/fps + audio lane), presets manager, watch folders
-settings, job-detail sheet, error/diagnostic sheet. QVU Theme tokens verbatim.
+settings, job-detail sheet, error/diagnostic sheet. Theme tokens taken from the mockup's `:root` block (`Sources/QMEApp/Theme.swift:9`).
 
 Gate: user approves in the desktop preview; approved HTML recorded as the UI
 contract.
@@ -21,7 +21,7 @@ conversion only (scale/crop/matrix/tags); no LUTs, log or tone-map in v1.
 two-tier inspector) supersedes the v1 main window; v1 sheets stay. Rules in
 `.hermes/mockups/UI-DIRECTION.md`.
 
-STOP if: a needed interaction has no QVU-consistent vocabulary —
+STOP if: a needed interaction has no vocabulary consistent with the approved mockups —
 design it in HTML first, never invent it in SwiftUI mid-build.
 
 ## E1 — Engine spine: probe → decode → encode, one file, no filters
@@ -93,7 +93,7 @@ poisoned file isolation.
 ## E5 — Multi-job concurrency + performance honesty (dropped, decision 2026-11-30)
 
 Dropped by the user: jobs run one at a time, in order. The anti-sleep part moved to G2 ("Keep Mac
-awake" toolbar switch, QVU behaviour).
+awake" toolbar switch, `AppModel.updateAwake`).
 
 Queue scheduler with bounded parallel encodes; per-job byte-count progress;
 energy/thermal consideration (App Sleep disable during encode). Benchmark

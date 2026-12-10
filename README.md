@@ -29,8 +29,8 @@ deliverables, using the hardware encoders of your Mac. Nothing is uploaded and t
   and a job interrupted by a crash simply goes back to waiting.
 - **Trust the result.** Every output is checked when it finishes: its frame count must match the source and its colour
   tags must be the ones announced, or the job fails and says why. A cancelled or failed job never leaves a half-written
-  file behind, and your originals are never touched. Outputs land next to each source as `name – preset.ext`, or in a
-  folder you choose.
+  file behind, and your originals are never touched. Outputs land next to each source as `name – codec.ext` (for example `clip – ProRes 422 HQ.mov`; `clip – copy.mov` for
+  Copy video), or in a folder you choose. A name that is taken gets ` 2`, ` 3`, …
 - **See what happened.** Every job keeps a Diagnostics log of its last run: what was read, how it was encoded, each
   check that passed, or where and why it failed. One click copies it for a bug report.
 
@@ -49,8 +49,8 @@ deliverables, using the hardware encoders of your Mac. Nothing is uploaded and t
 - A Mac with Apple Silicon (M1 or later) running macOS 14 or newer.
 - Sources: anything macOS itself can play, in MOV, MP4 or M4V (H.264, HEVC, ProRes, ...).
 
-Not in this version: HDR sources (HLG, PQ / HDR10, including iPhone HDR recordings) are refused with a message rather
-than converted wrongly; MXF, MKV and AVI files cannot be opened; there are no LUTs, log conversions or watch folders yet.
+Not in this version: HDR sources (HLG, PQ / HDR10, including iPhone HDR recordings) and any clip tagged BT.2020 are
+refused with a message rather than converted wrongly; MXF, MKV and AVI files cannot be opened; there are no LUTs, log conversions or watch folders yet.
 
 ## Install
 
