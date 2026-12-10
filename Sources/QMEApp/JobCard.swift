@@ -132,13 +132,17 @@ struct JobCard: View {
         case .running:
             var t: [Tag] = []
             if let rt = job.realtime { t.append(Tag(text: Fmt.realtime(rt), mono: true)) }
-            if let left = job.secondsLeft { t.append(Tag(text: "\(Fmt.left(left)) left", mono: true)) }
+            if let left = job.secondsLeft { t.append(Tag(text: "\(TimeEstimate.format(left)) left", mono: true)) }
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
             return t
         case .waiting, .probing, .queued:
             // Invalid settings: only the reasons (the queue skips the job until they are fixed).
             if job.needsFix { return job.issues.map { Tag(text: $0.tagText, style: .down, mono: true) } }
-            var t = CardFacts.waitingTags(settings: job.settings, trim: job.trim, duration: job.report?.duration)
+            var t: [Tag] = []
+            if job.state == .waiting, let e = job.estimatedSeconds(model.speedSamples) {
+                t.append(Tag(text: "est. \(TimeEstimate.format(e))", mono: true))
+            }
+            t += CardFacts.waitingTags(settings: job.settings, trim: job.trim, duration: job.report?.duration)
                 .map { Tag(text: $0, mono: true) }
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
             if let text = job.assumedTagText { t.append(Self.assumedTag(text)) }

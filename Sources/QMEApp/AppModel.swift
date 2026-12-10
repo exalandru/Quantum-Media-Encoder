@@ -372,10 +372,31 @@ final class AppModel: ProbeSink {
         guard job.state == .running, let started = job.startedAt, let d = job.report?.duration else { return }
         job.progress = fraction
         let elapsed = Date().timeIntervalSince(started)
-        guard elapsed > 0.5, fraction > 0.005 else { return }
-        let rate = fraction * d / elapsed
+        guard let rate = TimeEstimate.runningRealtime(fraction: fraction, elapsed: elapsed, sourceSeconds: d) else { return }
         job.realtime = rate
-        job.secondsLeft = rate > 0 ? (1 - fraction) * d / rate : nil
+        job.secondsLeft = TimeEstimate.secondsLeft(fraction: fraction, elapsed: elapsed)
+    }
+
+    /// Measured speeds of finished jobs. A trimmed job is left out: its speed was measured against the whole file.
+    var speedSamples: [TimeEstimate.Sample] {
+        jobs.compactMap { j in
+            guard j.state == .done, let rt = j.realtime else { return nil }
+            if let t = j.trim, !(j.report.map { t.isWhole(duration: $0.duration) } ?? false) { return nil }
+            return TimeEstimate.Sample(kind: TimeEstimate.Kind(j.settings), realtime: rt)
+        }
+    }
+
+    /// Estimates of the jobs the header counts as waiting and that will run (invalid ones are skipped by the queue).
+    /// A job still being probed or queued has no estimate yet, so the header shows no total until it has one.
+    func waitingEstimates() -> [Double?] {
+        let samples = speedSamples
+        return jobs.compactMap { j -> Double?? in
+            switch j.state {
+            case .waiting: return j.issues.isEmpty ? .some(j.estimatedSeconds(samples)) : nil
+            case .probing, .queued: return .some(nil)
+            default: return nil
+            }
+        }
     }
 
     private func finish(_ job: Job, result: ConvertResult, duration: Double) {

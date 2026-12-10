@@ -15,12 +15,6 @@ enum Fmt {
         if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) }
         return String(format: "%02d:%02d", s / 60, s % 60)
     }
-    static func left(_ seconds: Double) -> String {
-        let s = max(0, Int(seconds.rounded()))
-        if s >= 3600 { return "\(s / 3600)h\(String(format: "%02d", (s % 3600) / 60))m" }
-        if s >= 60 { return "\(s / 60)m\(String(format: "%02d", s % 60))s" }
-        return "\(s)s"
-    }
     static func bytes(_ n: Int64) -> String {
         let f = ByteCountFormatter(); f.countStyle = .file; return f.string(fromByteCount: n)
     }

@@ -88,6 +88,11 @@ final class Job: Identifiable {
                   measuredBitrateMbps: measuredBitrateMbps, events: events.isEmpty ? nil : Diagnostics.bounded(events))
     }
 
+    /// Estimated encode time of a waiting job from the measured speed of finished jobs of its kind; nil without one.
+    func estimatedSeconds(_ samples: [TimeEstimate.Sample]) -> Double? {
+        TimeEstimate.waitingSeconds(duration: report?.duration, trim: trim, settings: settings, samples: samples)
+    }
+
     var presetLabel: String { presetDeleted ? presetName + " (deleted)" : presetName }
     var isModified: Bool { settings != presetBaseline }
 

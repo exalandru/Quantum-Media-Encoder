@@ -40,14 +40,9 @@ struct QueueView: View {
     }
 
     private var summary: String? {
-        var parts: [String] = []
-        let r = model.count(.running), w = model.count(.waiting) + model.count(.probing) + model.count(.queued)
-        if r > 0 {
-            parts.append("\(r) running")
-            if let left = model.running?.secondsLeft { parts.append("\(Fmt.left(left)) left") }
-        }
-        if w > 0 { parts.append("\(w) waiting") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        TimeEstimate.summary(running: model.count(.running), secondsLeft: model.running?.secondsLeft,
+                             waiting: model.count(.waiting) + model.count(.probing) + model.count(.queued),
+                             waitingEstimate: TimeEstimate.total(model.waitingEstimates()))
     }
 
     @ViewBuilder
