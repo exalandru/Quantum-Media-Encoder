@@ -18,15 +18,16 @@ enum Theme {
     static let text = Color(hex: 0xe8edf5)
     static let muted = Color(hex: 0x93a1b5)
     static let faint = Color(hex: 0x5f6d80)
-    static let accent = Color(hex: 0x5eb8ff)
-    static let accentLine = Color(hex: 0x1d6fb8)
+    static let accent = Color(hex: 0x4ade80)
+    static let accentLine = Color(hex: 0x1f8a4c)
+    static let accentHover = Color(hex: 0x86efac)
     static let live = Color(hex: 0x4ade80)
     static let warn = Color(hex: 0xfbbf24)
     static let down = Color(hex: 0xf87171)
     static let liveTint = Color(hex: 0x4ade80, opacity: 0.15)
     static let warnTint = Color(hex: 0xfacc15, opacity: 0.15)
     static let downTint = Color(hex: 0xf87171, opacity: 0.15)
-    static let accentTint = Color(hex: 0x5eb8ff, opacity: 0.16)
+    static let accentTint = Color(hex: 0x4ade80, opacity: 0.16)
     static let overlayDark = Color(hex: 0x0d1117, opacity: 0.72)
     static let shade = Color(hex: 0x0d1117, opacity: 0.45)
     /// Import sheet backdrop (mockup `.dim`: rgba(5,7,10,.55) + blur 3px).
@@ -34,7 +35,7 @@ enum Theme {
     static let sheetBackdropBlur: CGFloat = 3
     /// Trim bar: the cut-away part of the filmstrip (mockup `.e3-mask`).
     static let mask = Color(hex: 0x05070a, opacity: 0.68)
-    static let onAccent = Color(hex: 0x06121f)
+    static let onAccent = Color(hex: 0x05170c)
     static let window = Color(hex: 0x05070a)
     static let windowBorder = Color(hex: 0x2a3342)
     static let presetViolet = Color(hex: 0xa78bfa)

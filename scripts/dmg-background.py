@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the DMG window's background, from the app icon's own palette (QVU slate + #5eb8ff accent).
+"""Draw the DMG window's background, from the app icon's own palette (QVU slate + #4ade80 accent).
 
 The disk image shipped no window settings at all, so Finder opened it with its
 defaults: two icons parked top-left in whatever order the filesystem returned
@@ -56,11 +56,11 @@ SUPERSAMPLE = 4
 INK_TOP = (28, 39, 51)
 INK_MID = (17, 23, 31)
 INK_BOTTOM = (13, 17, 23)
-PINK = (94, 184, 255)          # the glow: the icon's accent, which this palette has instead of a pink
-VIOLET = (40, 110, 170)
-VIOLET_SOFT = (62, 140, 200)
-VIOLET_PALE = (110, 190, 240)
-LILAC = (205, 232, 255)
+PINK = (74, 222, 128)         # the glow: the icon's accent, which this palette has instead of a pink
+VIOLET = (30, 125, 80)
+VIOLET_SOFT = (50, 160, 100)
+VIOLET_PALE = (120, 225, 160)
+LILAC = (215, 250, 225)
 
 #: The bands, as `(x0, x1, y, width, opacity)`.
 #:
