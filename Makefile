@@ -40,7 +40,7 @@ dmg-preview:
 	uv run --no-project --with pillow python "$(ROOT)/scripts/dmg-preview.py"
 
 test:
-	swift test
+	TEST_TIMEOUT_S=$${TEST_TIMEOUT_S:-900} TEST_MEM_LIMIT_GB=$${TEST_MEM_LIMIT_GB:-8} scripts/swift-test-guarded.sh
 
 install: app
 	@if pgrep -x QME >/dev/null; then echo "Quantum Media Encoder is running: quit it first."; exit 1; fi
