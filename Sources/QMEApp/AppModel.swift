@@ -316,7 +316,7 @@ final class AppModel: ProbeSink {
                                                         overwrite: false, progress: { fraction in
                     Task { @MainActor in AppModel.shared.updateProgress(job, fraction) }
                 }, events: { log.add($0) })
-                job.events = Diagnostics.bounded(log.events)
+                job.events = Diagnostics.bounded(log.events + Diagnostics.warningEvents(result.warnings))
                 finish(job, result: result, duration: duration)
             } catch {
                 if isTerminating {

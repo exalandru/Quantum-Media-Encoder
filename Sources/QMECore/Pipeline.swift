@@ -190,6 +190,9 @@ struct PipelineHooks: Sendable {
     /// Called with the index of each sample read back from the finished file during verification, before the
     /// sample is read (a cancel issued here must stop the read-back at the next sample).
     var onVerifySample: (@Sendable (Int) throws -> Void)?
+    /// Called with the fraction completed each time a video-copy export reports progress (a cancel issued here
+    /// reaches a running export).
+    var onExportProgress: (@Sendable (Double) -> Void)?
 }
 
 /// The `.part` file keeps the real container extension so AVFoundation can
@@ -1062,10 +1065,51 @@ public enum Pipeline {
 
     // MARK: - Video remux (AVAssetExportSession passthrough)
 
-    /// The export session is only touched from one task plus `cancelExport`, which is thread-safe.
+    /// Owns the export session and the cancel state. A cancel that arrives before the export starts is only
+    /// recorded: the session is never asked to cancel an export that has not begun, and an export is never
+    /// started after a cancel was requested. All state changes happen under `lock`.
     private final class ExportBox: @unchecked Sendable {
+        enum State { case idle, exporting, cancelRequested }
         let session: AVAssetExportSession
+        private let lock = NSLock()
+        private var state = State.idle
+        /// macOS 15+: the task that runs `export(to:as:)`; cancelling it cancels the export.
+        private var exportTask: Task<Void, Error>?
         init(_ session: AVAssetExportSession) { self.session = session }
+
+        /// The stop handler: cancels a running export, otherwise only records the request.
+        func requestCancel() {
+            lock.lock(); defer { lock.unlock() }
+            switch state {
+            case .idle: state = .cancelRequested
+            case .exporting:
+                if let exportTask { exportTask.cancel() } else { session.cancelExport() }
+            case .cancelRequested: break
+            }
+        }
+
+        /// macOS 15+: creates the export task unless a cancel was requested; the state is `exporting` from then on.
+        @available(macOS 15, *)
+        func startTask(_ body: @escaping @Sendable () async throws -> Void) throws -> Task<Void, Error> {
+            lock.lock(); defer { lock.unlock() }
+            if state == .cancelRequested { throw PipelineError.cancelled }
+            let task = Task { try await body() }
+            exportTask = task
+            state = .exporting
+            return task
+        }
+
+        /// Before macOS 15: starts `exportAsynchronously` unless a cancel was requested. The state becomes
+        /// `exporting` in the same lock section, after the call that starts the export has returned.
+        func startAsynchronously(to part: URL, as type: AVFileType, completion: @escaping @Sendable () -> Void) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if state == .cancelRequested { return false }
+            session.outputURL = part
+            session.outputFileType = type
+            session.exportAsynchronously(completionHandler: completion)
+            state = .exporting
+            return true
+        }
     }
 
     private static func sampleBytes(_ sample: CMSampleBuffer) -> Data? {
@@ -1078,21 +1122,27 @@ public enum Pipeline {
         return status == kCMBlockBufferNoErr ? data : nil
     }
 
-    /// Runs the export into `part`, reporting progress.
-    private static func runExport(_ box: ExportBox, to part: URL, as type: AVFileType, gate: ProgressGate) async throws {
+    /// Runs the export into `part`, reporting progress. Throws `PipelineError.cancelled` without touching the
+    /// session when a cancel was requested before the export could start.
+    private static func runExport(_ box: ExportBox, to part: URL, as type: AVFileType, gate: ProgressGate,
+                                  hooks: PipelineHooks?) async throws {
         if #available(macOS 15, *) {
-            let session = box.session
-            let watcher = Task { [box] in
-                for await state in box.session.states(updateInterval: 0.05) {
-                    if case .exporting(let progress) = state { gate.report(progress.fractionCompleted) }
+            let onProgress = hooks?.onExportProgress
+            let task = try box.startTask {
+                let watcher = Task {
+                    for await state in box.session.states(updateInterval: 0.05) {
+                        if case .exporting(let progress) = state {
+                            gate.report(progress.fractionCompleted)
+                            onProgress?(progress.fractionCompleted)
+                        }
+                    }
                 }
+                defer { watcher.cancel() }
+                try await box.session.export(to: part, as: type)
             }
-            defer { watcher.cancel() }
-            try await session.export(to: part, as: type)
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         } else {
             let session = box.session
-            session.outputURL = part
-            session.outputFileType = type
             let watcher = Task { [box] in
                 while !Task.isCancelled {
                     gate.report(Double(box.session.progress))
@@ -1100,9 +1150,11 @@ public enum Pipeline {
                 }
             }
             defer { watcher.cancel() }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                session.exportAsynchronously { continuation.resume() }
+            let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let began = box.startAsynchronously(to: part, as: type) { continuation.resume(returning: true) }
+                if !began { continuation.resume(returning: false) }
             }
+            if !started { throw PipelineError.cancelled }
             if session.status != .completed { throw session.error ?? PipelineError.writeFailed("export ended in status \(session.status.rawValue)") }
         }
     }
@@ -1157,9 +1209,9 @@ public enum Pipeline {
         p.log.emit(.write, "Exporting into \(part.path) (renamed to \(p.destination.lastPathComponent) only after verification)")
         let gate = ProgressGate(p.progress)
         job.markStarted()
-        job.onStop { box.session.cancelExport() }
+        job.onStop { box.requestCancel() }
         do {
-            try await runExport(box, to: part, as: recipe.container.fileType, gate: gate)
+            try await runExport(box, to: part, as: recipe.container.fileType, gate: gate, hooks: p.hooks)
         } catch {
             if job.userCancelled || Task.isCancelled { throw PipelineError.cancelled }
             throw WriteErrors.classify(error, folder: p.destination.deletingLastPathComponent(), detail: error.localizedDescription)

@@ -392,4 +392,17 @@ final class R1bReadableTests: XCTestCase {
         XCTAssertEqual(JobIssue.conformRateUnsupported(29.970029970029).message, "29.97 fps is not a supported frame rate.")
         XCTAssertEqual(FrameRates.label(12.3456789), "12.346")
     }
+
+    func testJobWarningsBecomeWarningLinesOfTheDiagnosticsLog() {
+        let when = Date(timeIntervalSince1970: 1_000)
+        let lines = Diagnostics.warningEvents(["the source has an alpha channel; the Apple ProRes 4444 output is written without alpha", "", "  ", "tmcd track(s): 0 of 1 survived the copy"], at: when)
+        XCTAssertEqual(lines.map(\.message), ["Warning: the source has an alpha channel; the Apple ProRes 4444 output is written without alpha",
+                                             "Warning: tmcd track(s): 0 of 1 survived the copy"])
+        XCTAssertTrue(lines.allSatisfy { $0.stage == .publish && $0.date == when })
+        XCTAssertTrue(Diagnostics.warningEvents([]).isEmpty)
+        // A finished job's strip is unchanged by the added lines.
+        let base = [event(.probe, "p"), event(.plan, "x"), event(.write, "w"), event(.encode, "e"), event(.read, "r"), event(.verify, "v"), event(.publish, "Published")]
+        XCTAssertEqual(Diagnostics.strip(events: base + lines, state: .done), Diagnostics.strip(events: base, state: .done))
+        XCTAssertEqual(Diagnostics.logLine(lines[1], timeZone: TimeZone(identifier: "UTC")!), "00:16:40 publish Warning: tmcd track(s): 0 of 1 survived the copy")
+    }
 }

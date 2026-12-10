@@ -108,4 +108,38 @@ final class CancelTests: XCTestCase {
         XCTAssertFalse(box.stages.contains(.write), "no writer was opened: \(box.stages)")
         XCTAssertEqual(listing(dir), before)
     }
+
+    /// The `.write` event is the last one before the export session is started: the cancel is already pending
+    /// when the stop handler is registered. The export must not start and the session must not be touched.
+    func testCancelAtTheWriteEventOfACopyJobEndsCancelledWithoutStartingTheExport() async throws {
+        let source = try await makeSource(frames: 30)
+        let before = listing(dir)
+        let box = Box()
+        var hooks = PipelineHooks()
+        hooks.onExportProgress = { _ in box.call() }
+        await runCancelled(source, recipe: Recipe(container: .mov, codec: .proRes422HQ, audio: .none, copyVideo: true),
+                           dest: "copy.mov", hooks: hooks, box: box) { event in
+            box.stage(event.stage)
+            if event.stage == .write { box.cancel() }
+        }
+        XCTAssertTrue(box.stages.contains(.write), "the cancel was issued at the write event: \(box.stages)")
+        XCTAssertEqual(box.calls, 0, "the export never reported progress")
+        XCTAssertEqual(listing(dir), before, "no output and no .part")
+    }
+
+    /// A cancel issued from the first progress report of the running export ends the job cancelled.
+    func testCancelDuringTheExportOfACopyJobEndsCancelledAndLeavesNothing() async throws {
+        var spec = ClipSpec()
+        spec.frames = 90; spec.width = 960; spec.height = 540; spec.noise = true; spec.tags = tags709
+        let source = dir.appendingPathComponent("source.mov")
+        try await makeClip(at: source, spec)
+        let before = listing(dir)
+        let box = Box()
+        var hooks = PipelineHooks()
+        hooks.onExportProgress = { _ in box.call(); box.cancel() }
+        await runCancelled(source, recipe: Recipe(container: .mov, codec: .proRes422HQ, audio: .none, copyVideo: true),
+                           dest: "copy.mov", hooks: hooks, box: box)
+        XCTAssertGreaterThanOrEqual(box.calls, 1, "the cancel was issued by a progress report of the running export")
+        XCTAssertEqual(listing(dir), before, "no output and no .part")
+    }
 }

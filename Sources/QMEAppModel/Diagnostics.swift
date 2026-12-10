@@ -11,6 +11,14 @@ public enum Diagnostics {
         events.count <= eventCap ? events : Array(events.suffix(eventCap))
     }
 
+    /// The engine's job warnings as log lines of the publish stage (the last stage of a finished job), each
+    /// prefixed "Warning: ", in the engine's order. Empty and blank warnings are left out.
+    public static func warningEvents(_ warnings: [String], at date: Date = Date()) -> [PipelineEvent] {
+        warnings
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { PipelineEvent(date: date, stage: .publish, message: "Warning: \($0)") }
+    }
+
     /// The order a successful job passes the stages in (measured in R1a): this is the order of the strip.
     public static let runOrder: [PipelineEvent.Stage] = [.probe, .plan, .filter, .write, .encode, .read, .verify, .publish]
 
