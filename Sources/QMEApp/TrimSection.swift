@@ -215,7 +215,7 @@ private struct TrimHandle: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 2).fill(hover ? Theme.accentHover : Theme.accent)
+            RoundedRectangle(cornerRadius: 2).fill(hover ? Color(hex: 0x7cc6ff) : Theme.accent)
                 .frame(width: 4, height: 24)
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(hex: 0x05070a, opacity: 0.6), lineWidth: 2))
         }

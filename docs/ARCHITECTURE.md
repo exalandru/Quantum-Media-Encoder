@@ -160,10 +160,9 @@ schedules that phase.
 ## UI contract
 
 - Theme tokens are a direct copy of QVU's `Theme.swift` (bg #0d1117, panel
-  #151b24, spacing scale s1..s5, radii, Tag/HeaderLabel/QVUButtonStyle/
-  SegmentedPill/ProgressBars vocabulary), renamed `Theme`. The one deliberate
-  difference is the accent: #4ade80, QME's colour in the suite icon set, the
-  same green as the app icon.
+  #151b24, accent #5eb8ff, spacing scale s1..s5, radii, Tag/HeaderLabel/
+  QVUButtonStyle/SegmentedPill/ProgressBars vocabulary), renamed `Theme`. The
+  app icon is green (#4ade80, QME's suite colour); the UI accent stays blue.
 - Layout: one unified toolbar, empty state with drop zone + preset cards,
   queue grouped Running / Waiting / Finished with large 16:9 thumbnails and
   hover-overlay controls, two-tier right inspector (preset / destination /

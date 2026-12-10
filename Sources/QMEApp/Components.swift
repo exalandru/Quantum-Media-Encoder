@@ -89,7 +89,7 @@ private struct StyledButtonBody: View {
     }
     var bg: Color {
         switch kind {
-        case .primary: hover ? Theme.accentHover : Theme.accent
+        case .primary: hover ? Color(hex: 0x7cc6ff) : Theme.accent
         case .normal: hover ? Theme.raised : Theme.sunken
         case .ghost: hover ? Theme.raised : .clear
         }
