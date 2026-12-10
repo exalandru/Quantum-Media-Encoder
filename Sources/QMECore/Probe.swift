@@ -41,6 +41,8 @@ public struct ProbeReport: Codable, Sendable {
     public var chromaLocation: String
     /// True when `chromaLocation` is the default above, not read from the file.
     public var chromaLocationAssumed: Bool
+    /// The video track's format description says it carries an alpha channel (`ContainsAlphaChannel`).
+    public var hasAlpha: Bool
 
     /// The assumed fields with the values the output will carry ("primaries" → "ITU_R_709_2", …).
     public var assumedColorValues: [String: String] {
@@ -61,7 +63,7 @@ public struct ProbeReport: Codable, Sendable {
                 primaries: String?, transfer: String?, matrix: String?, range: String,
                 audioFormat: String?, audioChannels: Int?, audioSampleRate: Double?, audioBitrate: Int?,
                 warnings: [String], assumedColorFields: [String] = [],
-                chromaLocation: String = "Left", chromaLocationAssumed: Bool = true) {
+                chromaLocation: String = "Left", chromaLocationAssumed: Bool = true, hasAlpha: Bool = false) {
         self.url = url
         self.container = container
         self.supported = supported
@@ -86,6 +88,7 @@ public struct ProbeReport: Codable, Sendable {
         self.assumedColorFields = assumedColorFields
         self.chromaLocation = chromaLocation
         self.chromaLocationAssumed = chromaLocationAssumed
+        self.hasAlpha = hasAlpha
     }
 }
 
@@ -358,7 +361,9 @@ public enum Probe {
             warnings: warnings,
             assumedColorFields: assumedFields,
             chromaLocation: chromaLocation,
-            chromaLocationAssumed: chromaLocationAssumed
+            chromaLocationAssumed: chromaLocationAssumed,
+            hasAlpha: (CMFormatDescriptionGetExtension(
+                format, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? NSNumber)?.boolValue ?? false
         )
     }
 }

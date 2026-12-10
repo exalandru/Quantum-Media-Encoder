@@ -37,7 +37,6 @@ enum Theme {
     static let onAccent = Color(hex: 0x06121f)
     static let window = Color(hex: 0x05070a)
     static let windowBorder = Color(hex: 0x2a3342)
-    static let presetViolet = Color(hex: 0xa78bfa)
 
     // Spacing and radii.
     static let s1: CGFloat = 6, s2: CGFloat = 10, s3: CGFloat = 16, s4: CGFloat = 24, s5: CGFloat = 36
@@ -50,7 +49,6 @@ enum Theme {
     static let hTag: CGFloat = 22
     static let iconL: CGFloat = 16
     static let iconS: CGFloat = 14
-    static let controlH = hL
 
     // Layout tokens.
     static let toolbarH: CGFloat = 52

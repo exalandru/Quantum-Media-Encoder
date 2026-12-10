@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Pure SwiftPM, zero external dependencies (enforced by audit in CI).
+// Pure SwiftPM, zero external dependencies (this manifest declares none; no script or CI job checks it).
 // QMECore holds everything testable without a window (probe, recipe, pipeline);
 // QMEBench is the internal golden binary driving the same engine; the future
 // SwiftUI app is a third facade over QMECore, never a fork of it.

@@ -37,7 +37,7 @@ final class AppModel: ProbeSink {
     private var runningTask: Task<Void, Never>? {
         didSet { updateAwake() }
     }
-    /// Held while a job is encoding (when `keepAwake` is on); the QVU-style idle-sleep assertion.
+    /// Held while a job is encoding (when `keepAwake` is on); the idle-sleep assertion (`ProcessInfo.beginActivity`).
     private var awakeActivity: NSObjectProtocol?
     var keepAwake = true {
         didSet {
@@ -45,7 +45,6 @@ final class AppModel: ProbeSink {
             updateAwake()
         }
     }
-    var isHoldingAwake: Bool { awakeActivity != nil }
     @ObservationIgnored private lazy var probeScheduler = ProbeScheduler(sink: self)
 
     init() {
@@ -395,7 +394,10 @@ final class AppModel: ProbeSink {
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: result.outputURL.path)[.size]) as? NSNumber
         job.outputBytes = size?.int64Value
-        scheduleSave()
+        switch SaveTiming.afterTransition(to: job.state) {
+        case .immediate: saveNow()
+        case .debounced: scheduleSave()
+        }
     }
 
     func cancel(_ job: Job) {

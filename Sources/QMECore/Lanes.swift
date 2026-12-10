@@ -222,8 +222,6 @@ final class Lane: @unchecked Sendable {
         }
     }
 
-    private var writerError: String? { writer.error?.localizedDescription }
-
     private func finish(_ group: DispatchGroup) {
         guard !finished else { return }
         finished = true

@@ -25,6 +25,8 @@ struct ClipSpec {
     var chromaLocation: String? = nil
     /// Random-noise frames instead of flat ones (incompressible: a big file from few frames).
     var noise = false
+    /// When set, the alpha byte of every BGRA source pixel is forced to this value (255 = opaque, 0 = transparent).
+    var alphaValue: UInt8? = nil
 }
 
 let tags709 = (primaries: AVVideoColorPrimaries_ITU_R_709_2,
@@ -52,6 +54,11 @@ private func makeVideoSample(index: Int, spec: ClipSpec) throws -> CMSampleBuffe
         } else {
             memset(base, Int32((index * 7) % 256), CVPixelBufferGetBytesPerRow(pb) * spec.height)
         }
+    }
+    if let alpha = spec.alphaValue, let base = CVPixelBufferGetBaseAddress(pb) {
+        let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<spec.height { for x in 0..<spec.width { bytes[y * rowBytes + x * 4 + 3] = alpha } }
     }
     CVPixelBufferUnlockBaseAddress(pb, [])
     if let loc = spec.chromaLocation {

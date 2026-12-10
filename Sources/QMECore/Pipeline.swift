@@ -187,6 +187,9 @@ struct PipelineHooks: Sendable {
     var audioFrameSkew = 0
     /// Added to the measured longest key-frame gap during verification (proves the fail-closed check fires).
     var keyframeGapSkew = 0
+    /// Called with the index of each sample read back from the finished file during verification, before the
+    /// sample is read (a cancel issued here must stop the read-back at the next sample).
+    var onVerifySample: (@Sendable (Int) throws -> Void)?
 }
 
 /// The `.part` file keeps the real container extension so AVFoundation can
@@ -362,6 +365,7 @@ public enum Pipeline {
         guard report.supported else {
             throw PipelineError.unsupportedSource(report.warnings.joined(separator: "; "))
         }
+        if Task.isCancelled { throw PipelineError.cancelled }
         log.emit(.probe, Self.describe(source: report, url: url))
 
         let asset = AVURLAsset(url: url)
@@ -374,6 +378,7 @@ public enum Pipeline {
             throw PipelineError.unreadableAsset("no format description")
         }
         let videoStart = try await contentStart(of: vtrack)
+        if Task.isCancelled { throw PipelineError.cancelled }
 
         // --- E3: the window and the presented frames inside it ---
         let window = try TimeWindow.resolve(trim: recipe.trim, videoStart: videoStart, contentEnd: trackRange.end)
@@ -390,7 +395,9 @@ public enum Pipeline {
             }
         }
         // Audio: refusals (channels, bitrate, decodability) before any file.
+        if Task.isCancelled { throw PipelineError.cancelled }
         let audioPlans = try await AudioPlanner.plan(asset: asset, mode: recipe.audio)
+        if Task.isCancelled { throw PipelineError.cancelled }
 
         // Tracks the engine does not carry over are named, never dropped silently.
         var warnings: [String] = []
@@ -398,6 +405,12 @@ public enum Pipeline {
         if !dropped.isEmpty {
             let kinds = Set(dropped.map { $0.mediaType.rawValue }).sorted().joined(separator: ", ")
             warnings.append("\(dropped.count) non-audio/video track(s) not carried over (\(kinds)); timecode and metadata tracks are dropped")
+        }
+
+        // The encode path reads decoded frames in a pixel format without alpha and the writer is not given an alpha
+        // mode, so a source alpha channel does not reach the output: said by name.
+        if report.hasAlpha && !recipe.copyVideo {
+            warnings.append("the source has an alpha channel; the \(recipe.codec.displayName) output is written without alpha (transparency is dropped)")
         }
 
         let prepared = Prepared(
@@ -463,6 +476,7 @@ public enum Pipeline {
         let part = partURL(for: p.destination)
 
         let candidate = try await PixelFormatCapability.measure(codec: recipe.codec)
+        if Task.isCancelled { throw PipelineError.cancelled }
         if let requested = recipe.colorTags.range, requested != candidate.range {
             throw PipelineError.colorRangeConflict(requested: requested, produced: candidate.range)
         }
@@ -657,7 +671,9 @@ public enum Pipeline {
         let accept: (@Sendable (CMSampleBuffer) -> Bool)? = window.isTrimmed
             ? { @Sendable sample in windowCopy.contains(CMSampleBufferGetPresentationTimeStamp(sample)) }
             : nil
+        if Task.isCancelled { throw PipelineError.cancelled }
         let started = try startReaders(readers, videoOutput: videoOutput, audioOutputs: audioOutputs, accept: accept)
+        if Task.isCancelled { throw PipelineError.cancelled }
         let firstVideo = started.video
         let audioFirst = started.audio
 
@@ -849,16 +865,19 @@ public enum Pipeline {
     struct ReadSample { var pts: CMTime; var isSync: Bool; var bytes: Int }
 
     /// Presented samples of the video track (decode order as delivered), with their sync flag and size.
-    private static func readVideoSamples(_ track: AVAssetTrack, in asset: AVAsset) throws -> [ReadSample] {
+    private static func readVideoSamples(_ track: AVAssetTrack, in asset: AVAsset, hooks: PipelineHooks?) throws -> [ReadSample] {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         reader.add(output)
         guard reader.startReading() else {
             throw PipelineError.readerFailed(reader.error?.localizedDescription ?? "cannot read back output")
         }
+        defer { reader.cancelReading() }
         var samples: [ReadSample] = []
         while let buffer = output.copyNextSampleBuffer() {
+            if Task.isCancelled { throw PipelineError.cancelled }
             guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+            try hooks?.onVerifySample?(samples.count)
             var sync = true
             if let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[CFString: Any]],
                let first = attachments.first, (first[kCMSampleAttachmentKey_NotSync] as? Bool) == true {
@@ -916,7 +935,7 @@ public enum Pipeline {
         }
 
         // Frame count: what a reader actually delivers.
-        let samples = try readVideoSamples(track, in: output).sorted { CMTimeCompare($0.pts, $1.pts) < 0 }
+        let samples = try readVideoSamples(track, in: output, hooks: p.hooks).sorted { CMTimeCompare($0.pts, $1.pts) < 0 }
         let written = samples.map(\.pts)
         guard written.count == expectedFrames else {
             throw PipelineError.frameCountMismatch(appended: expectedFrames, written: written.count)
@@ -1180,7 +1199,8 @@ public enum Pipeline {
     /// Every copied compressed sample is a source sample, byte for byte, in the source's order.
     /// Returns how many samples the output holds (hidden GOP lead-in included).
     private static func verifyPacketsIdentical(source: AVAssetTrack, sourceAsset: AVAsset,
-                                               output: AVAssetTrack, outputAsset: AVAsset) throws -> Int {
+                                               output: AVAssetTrack, outputAsset: AVAsset,
+                                               hooks: PipelineHooks?) throws -> Int {
         func reader(_ track: AVAssetTrack, _ asset: AVAsset) throws -> (AVAssetReader, AVAssetReaderTrackOutput) {
             let r = try AVAssetReader(asset: asset)
             let o = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
@@ -1188,18 +1208,21 @@ public enum Pipeline {
             guard r.startReading() else { throw PipelineError.readerFailed(r.error?.localizedDescription ?? "cannot read back") }
             return (r, o)
         }
-        func next(_ o: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
-            while let b = o.copyNextSampleBuffer() { if CMSampleBufferGetNumSamples(b) > 0 { return b } }
+        func next(_ o: AVAssetReaderTrackOutput) throws -> CMSampleBuffer? {
+            while let b = o.copyNextSampleBuffer() {
+                if Task.isCancelled { throw PipelineError.cancelled }
+                if CMSampleBufferGetNumSamples(b) > 0 { return b }
+            }
             return nil
         }
         let (outReader, outOutput) = try reader(output, outputAsset)
         let (srcReader, srcOutput) = try reader(source, sourceAsset)
         defer { srcReader.cancelReading(); outReader.cancelReading() }
-        guard let firstOut = next(outOutput), let firstBytes = sampleBytes(firstOut) else {
+        guard let firstOut = try next(outOutput), let firstBytes = sampleBytes(firstOut) else {
             throw PipelineError.remuxDataMismatch("the copy has no video samples")
         }
         var aligned = false
-        while let s = next(srcOutput) {
+        while let s = try next(srcOutput) {
             if sampleBytes(s) == firstBytes { aligned = true; break }
         }
         guard aligned else { throw PipelineError.remuxDataMismatch("the first copied sample is not in the source") }
@@ -1208,10 +1231,11 @@ public enum Pipeline {
         // subsequence of the source's samples; the presented frame count (checked by the caller) proves that
         // nothing visible was skipped.
         var count = 1
-        while let o = next(outOutput) {
+        while let o = try next(outOutput) {
+            try hooks?.onVerifySample?(count)
             guard let ob = sampleBytes(o) else { throw PipelineError.remuxDataMismatch("copied sample \(count) is unreadable") }
             var found = false
-            while let s = next(srcOutput) {
+            while let s = try next(srcOutput) {
                 if sampleBytes(s) == ob { found = true; break }
             }
             guard found else { throw PipelineError.remuxDataMismatch("copied sample \(count) is not in the source (or out of order)") }
@@ -1254,7 +1278,7 @@ public enum Pipeline {
             throw PipelineError.durationMismatch(source: expectedDuration, written: probed.duration)
         }
         let source = UncheckedBox(p.vtrack), out = UncheckedBox(track)
-        _ = try verifyPacketsIdentical(source: source.value, sourceAsset: p.asset, output: out.value, outputAsset: output)
+        _ = try verifyPacketsIdentical(source: source.value, sourceAsset: p.asset, output: out.value, outputAsset: output, hooks: p.hooks)
         try await verifyAudio(output: output, p: p)
         return (expectedFrames, probed.duration)
     }

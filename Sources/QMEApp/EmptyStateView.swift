@@ -9,7 +9,7 @@ struct EmptyStateView: View {
         VStack(spacing: Theme.s4) {
             dropZone
             presetPick
-            Text("Output goes next to each source as **name – preset.ext** · the original is never touched")
+            Text("Output goes next to each source as **name – codec.ext** · the original is never touched")
                 .font(Theme.fontXS()).foregroundStyle(Theme.faint)
         }
         .padding(Theme.s5)

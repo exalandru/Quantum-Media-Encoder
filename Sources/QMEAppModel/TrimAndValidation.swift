@@ -100,8 +100,6 @@ public struct SourceFacts: Equatable, Sendable {
     public init(_ r: ProbeReport) {
         self.init(duration: r.duration, fps: r.fps, isVFR: r.isVFR, audioChannels: r.audioChannels, audioFormat: r.audioFormat)
     }
-
-    public var hasAudio: Bool { audioFormat != nil || (audioChannels ?? 0) > 0 }
 }
 
 /// A reason the engine would refuse the job. The inspector prevents these; if one is stored anyway the

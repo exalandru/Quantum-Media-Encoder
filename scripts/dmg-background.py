@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the DMG window's background, from the app icon's own palette (QVU slate + #4ade80 accent).
+"""Draw the DMG window's background, from the app icon's own palette (dark slate + #4ade80 accent).
 
 The disk image shipped no window settings at all, so Finder opened it with its
 defaults: two icons parked top-left in whatever order the filesystem returned

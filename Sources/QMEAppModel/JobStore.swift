@@ -137,6 +137,18 @@ public enum LaunchRecovery {
     }
 }
 
+/// When the queue file is written after a job changes state.
+public enum SaveTiming: Equatable, Sendable {
+    case immediate, debounced
+
+    /// A job that reached `.done` has a published output file: the file must say so before anything else can
+    /// happen, otherwise a kill in the debounce window restores the job as waiting and encodes it again beside
+    /// the good file. Every other transition may wait for the debounce.
+    public static func afterTransition(to state: JobState) -> SaveTiming {
+        state == .done ? .immediate : .debounced
+    }
+}
+
 /// `queue.json` / `presets.json`: pretty JSON, written atomically (temp file + replace).
 public struct JSONFileStore<Value: Codable & Sendable>: Sendable {
     public let url: URL

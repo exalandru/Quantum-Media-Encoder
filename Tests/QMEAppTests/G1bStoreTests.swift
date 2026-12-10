@@ -273,3 +273,27 @@ final class GeometryRulesTests: XCTestCase {
         XCTAssertEqual(GeometryRules.label(GeometrySettings(cropLeft: 10, cropRight: 10), sourceWidth: 1920, sourceHeight: 1080), "1900×1080 crop")
     }
 }
+
+// MARK: - Save timing
+
+final class SaveTimingTests: XCTestCase {
+    func testDoneIsPersistedImmediatelyEveryOtherTransitionMayDebounce() {
+        XCTAssertEqual(SaveTiming.afterTransition(to: .done), .immediate)
+        for s in [JobState.queued, .probing, .waiting, .running, .failed, .refused] {
+            XCTAssertEqual(SaveTiming.afterTransition(to: s), .debounced, "\(s)")
+        }
+    }
+
+    /// A snapshot written at the moment of publication restores the job as done with its output, not as a
+    /// running job whose clip would be encoded again.
+    func testSnapshotWrittenAtFinishRestoresDoneWithoutReencode() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = JSONFileStore<QueueSnapshot>(url: dir.appendingPathComponent("queue.json"))
+        try store.save(QueueSnapshot(jobs: [stored(.done, output: "/dest/a – ProRes 422 HQ.mov")]))
+        let r = QueueRestore.restore(try XCTUnwrap(store.load()), sourceExists: { _ in true })
+        XCTAssertEqual(r[0].job.state, .done)
+        XCTAssertEqual(r[0].job.outputPath, "/dest/a – ProRes 422 HQ.mov")
+        XCTAssertNil(r[0].interruptedOutput)
+    }
+}

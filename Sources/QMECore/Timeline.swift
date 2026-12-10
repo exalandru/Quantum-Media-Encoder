@@ -99,6 +99,7 @@ enum SourceFrames {
         }
         var frames: [SourceFrame] = []
         while true {
+            if Task.isCancelled { throw PipelineError.cancelled }
             let pts = cursor.presentationTimeStamp
             guard pts.isValid else { break }
             let dur = cursor.currentSampleDuration
