@@ -20,12 +20,16 @@ enum ColorMath {
     /// BT.601 / SMPTE 170M (the 525 and 625 matrices share these coefficients).
     static let bt601 = Matrix(kr: 0.299, kb: 0.114)
 
+    /// BT.2020 non-constant luminance (ITU-R BT.2020 Table 4; also used by PQ and HLG HDR).
+    static let bt2020 = Matrix(kr: 0.2627, kb: 0.0593)
+
     /// The matrix for a color-tag string; nil for anything the chain cannot do
-    /// (e.g. BT.2020, SMPTE 240M). Never guessed.
+    /// (e.g. SMPTE 240M). Never guessed.
     static func matrix(tag: String?) -> Matrix? {
         guard let tag else { return nil }
         if tag == (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String) { return bt709 }
         if tag == (kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String) { return bt601 }
+        if tag == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String) { return bt2020 }
         return nil
     }
 
@@ -41,6 +45,27 @@ enum ColorMath {
         let g = (y - m.kr * r - m.kb * b) / m.kg
         return (r, g, b)
     }
+
+    // MARK: Light domain of the resampling
+
+    /// The values the chain resamples. SDR resamples the non-linear signal as it always did. A PQ or HLG signal is
+    /// converted to linear light first and back after: PQ to display light (1.0 = 10 000 cd/m²), HLG to scene light.
+    /// Averaging code values would average the encoding curve, not light.
+    enum ResampleLight: UInt32, Equatable {
+        case signal = 0, pq = 1, hlg = 2
+    }
+
+    /// SMPTE ST 2084 constants (m1 = 2610/16384, m2 = 2523/4096 * 128, c1 = 3424/4096, c2 = 2413/4096 * 32,
+    /// c3 = 2392/4096 * 32).
+    static let pqM1 = 2610.0 / 16384
+    static let pqM2 = 2523.0 / 4096 * 128
+    static let pqC1 = 3424.0 / 4096
+    static let pqC2 = 2413.0 / 4096 * 32
+    static let pqC3 = 2392.0 / 4096 * 32
+    /// ITU-R BT.2100 HLG constants (a = 0.17883277, b = 1 - 4a, c = 0.5 - a ln(4a)).
+    static let hlgA = 0.17883277
+    static let hlgB = 1 - 4 * 0.17883277
+    static let hlgC = 0.5 - 0.17883277 * log(4 * 0.17883277)
 
     // MARK: Video-range quantisation
 
@@ -152,6 +177,41 @@ enum ColorMath {
         constant int DS_COSITED_FIRST = \(downsampleTaps(cosited: true).first);
         constant float DS_COSITED_W[3] = {\(downsampleTaps(cosited: true).weights.map { "\(Float($0))f" }.joined(separator: ", "))};
 
+        constant float PQ_M1 = \(Float(pqM1))f;
+        constant float PQ_M2 = \(Float(pqM2))f;
+        constant float PQ_C1 = \(Float(pqC1))f;
+        constant float PQ_C2 = \(Float(pqC2))f;
+        constant float PQ_C3 = \(Float(pqC3))f;
+        constant float HLG_A = \(Float(hlgA))f;
+        constant float HLG_B = \(Float(hlgB))f;
+        constant float HLG_C = \(Float(hlgC))f;
+        // Signal values above 1.1 (a code above super-white) are not meaningful and would leave the curve's domain.
+        constant float SIGNAL_MAX = 1.1f;
+
+        // Non-linear signal to linear light: PQ (1.0 = 10000 nits), HLG (scene light).
+        inline float3 toLinear(float3 v, uint light) {
+            v = clamp(v, 0.0f, SIGNAL_MAX);
+            if (light == 1u) {
+                float3 p = precise::pow(v, float3(1.0f / PQ_M2));
+                return precise::pow(max(p - PQ_C1, 0.0f) / (PQ_C2 - PQ_C3 * p), float3(1.0f / PQ_M1));
+            }
+            float3 low = v * v / 3.0f;
+            float3 high = (precise::exp((v - HLG_C) / HLG_A) + HLG_B) / 12.0f;
+            return select(high, low, v <= 0.5f);
+        }
+
+        // Linear light back to the non-linear signal; negative values (filter lobes) are black.
+        inline float3 fromLinear(float3 x, uint light) {
+            x = max(x, 0.0f);
+            if (light == 1u) {
+                float3 y = precise::pow(x, float3(PQ_M1));
+                return precise::pow((PQ_C1 + PQ_C2 * y) / (1.0f + PQ_C3 * y), float3(PQ_M2));
+            }
+            float3 low = precise::sqrt(3.0f * x);
+            float3 high = HLG_A * precise::log(12.0f * x - HLG_B) + HLG_C;
+            return select(high, low, x <= 1.0f / 12.0f);
+        }
+
         inline float lanczos3(float xIn) {
             float x = fabs(xIn);
             if (x >= LANCZOS_A) { return 0.0f; }
@@ -168,11 +228,13 @@ enum ColorMath {
             float yOff, yRng, cOff, cRng;
             float kr, kb;
             float shiftX, shiftY;
+            uint light;
         };
 
         struct ResampleParams {
             uint srcLen, dstLen;
             float origin, scale;
+            uint clampToRange;
         };
 
         struct EncodeParams {
@@ -182,6 +244,7 @@ enum ColorMath {
             float writeMul, writeDiv;
             float kr, kb;
             uint cositedX, cositedY;
+            uint light;
         };
 
         inline float readCode(float u, constant DecodeParams& p) {
@@ -233,7 +296,9 @@ enum ColorMath {
             float r = y + 2.0f * (1.0f - p.kr) * cr;
             float b = y + 2.0f * (1.0f - p.kb) * cb;
             float g = (y - p.kr * r - p.kb * b) / kg;
-            rgbOut.write(float4(r, g, b, 1.0f), gid);
+            float3 rgb = float3(r, g, b);
+            if (p.light != 0u) { rgb = toLinear(rgb, p.light); }
+            rgbOut.write(float4(rgb, 1.0f), gid);
         }
 
         // Passes 2/3: separable Lanczos-3, support scaled by the shrink factor, edge clamp.
@@ -249,13 +314,18 @@ enum ColorMath {
             int hi = int(floor(center + support - 0.5f));
             float3 acc = float3(0.0f);
             float wsum = 0.0f;
+            float3 lowest = float3(INFINITY), highest = float3(-INFINITY);
             for (int j = lo; j <= hi; ++j) {
                 float w = lanczos3((float(j) + 0.5f - center) / fs);
                 int jj = clamp(j, 0, int(p.srcLen) - 1);
-                acc += w * src.read(uint2(jj, gid.y)).rgb;
+                float3 v = src.read(uint2(jj, gid.y)).rgb;
+                acc += w * v;
                 wsum += w;
+                lowest = min(lowest, v); highest = max(highest, v);
             }
-            dst.write(float4(acc / wsum, 1.0f), gid);
+            float3 result = acc / wsum;
+            if (p.clampToRange != 0u) { result = clamp(result, lowest, highest); }
+            dst.write(float4(result, 1.0f), gid);
         }
 
         kernel void qme_resample_v(texture2d<float, access::read> src [[texture(0)]],
@@ -270,13 +340,18 @@ enum ColorMath {
             int hi = int(floor(center + support - 0.5f));
             float3 acc = float3(0.0f);
             float wsum = 0.0f;
+            float3 lowest = float3(INFINITY), highest = float3(-INFINITY);
             for (int j = lo; j <= hi; ++j) {
                 float w = lanczos3((float(j) + 0.5f - center) / fs);
                 int jj = clamp(j, 0, int(p.srcLen) - 1);
-                acc += w * src.read(uint2(gid.x, jj)).rgb;
+                float3 v = src.read(uint2(gid.x, jj)).rgb;
+                acc += w * v;
                 wsum += w;
+                lowest = min(lowest, v); highest = max(highest, v);
             }
-            dst.write(float4(acc / wsum, 1.0f), gid);
+            float3 result = acc / wsum;
+            if (p.clampToRange != 0u) { result = clamp(result, lowest, highest); }
+            dst.write(float4(result, 1.0f), gid);
         }
 
         // Output-matrix conversion of one frame position; outside the content
@@ -287,6 +362,7 @@ enum ColorMath {
             float3 rgb = float3(0.0f);
             if (cx >= 0 && cy >= 0 && cx < int(p.contentW) && cy < int(p.contentH)) {
                 rgb = content.read(uint2(cx, cy)).rgb;
+                if (p.light != 0u) { rgb = fromLinear(rgb, p.light); }
             }
             float kg = 1.0f - p.kr - p.kb;
             float yy = p.kr * rgb.r + kg * rgb.g + p.kb * rgb.b;

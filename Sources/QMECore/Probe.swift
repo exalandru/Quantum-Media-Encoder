@@ -43,6 +43,20 @@ public struct ProbeReport: Codable, Sendable {
     public var chromaLocationAssumed: Bool
     /// The video track's format description says it carries an alpha channel (`ContainsAlphaChannel`).
     public var hasAlpha: Bool
+    /// Sample bit depth and chroma format of the source stream ("420" / "422" / "444"), read from its codec
+    /// configuration record. Nil when the record does not say (ProRes states no depth) or in older stored reports.
+    public var bitDepth: Int?
+    public var chromaFormat: String?
+    /// PQ or HLG when the source transfer function is an HDR one; nil otherwise.
+    public var hdrTransfer: HDRTransfer?
+    /// BT.2020 primaries or matrix without an HDR transfer (wide-gamut SDR). Nil only in older stored reports.
+    public var wideGamutSDR: Bool?
+    /// Mastering display colour volume (ST 2086, 24 bytes) and content light level (CTA-861.3, 4 bytes) exactly
+    /// as the file stores them; nil when the file carries none.
+    public var masteringDisplayColorVolume: Data?
+    public var contentLightLevel: Data?
+    /// The Dolby Vision configuration record the file declares, if any.
+    public var dolbyVision: DolbyVisionConfig?
 
     /// The assumed fields with the values the output will carry ("primaries" → "ITU_R_709_2", …).
     public var assumedColorValues: [String: String] {
@@ -63,7 +77,10 @@ public struct ProbeReport: Codable, Sendable {
                 primaries: String?, transfer: String?, matrix: String?, range: String,
                 audioFormat: String?, audioChannels: Int?, audioSampleRate: Double?, audioBitrate: Int?,
                 warnings: [String], assumedColorFields: [String] = [],
-                chromaLocation: String = "Left", chromaLocationAssumed: Bool = true, hasAlpha: Bool = false) {
+                chromaLocation: String = "Left", chromaLocationAssumed: Bool = true, hasAlpha: Bool = false,
+                bitDepth: Int? = nil, chromaFormat: String? = nil, hdrTransfer: HDRTransfer? = nil,
+                wideGamutSDR: Bool? = nil, masteringDisplayColorVolume: Data? = nil,
+                contentLightLevel: Data? = nil, dolbyVision: DolbyVisionConfig? = nil) {
         self.url = url
         self.container = container
         self.supported = supported
@@ -89,6 +106,13 @@ public struct ProbeReport: Codable, Sendable {
         self.chromaLocation = chromaLocation
         self.chromaLocationAssumed = chromaLocationAssumed
         self.hasAlpha = hasAlpha
+        self.bitDepth = bitDepth
+        self.chromaFormat = chromaFormat
+        self.hdrTransfer = hdrTransfer
+        self.wideGamutSDR = wideGamutSDR
+        self.masteringDisplayColorVolume = masteringDisplayColorVolume
+        self.contentLightLevel = contentLightLevel
+        self.dolbyVision = dolbyVision
     }
 }
 
@@ -300,7 +324,9 @@ public enum Probe {
         if tags.matrix == nil { assumedFields.append("matrix") }
 
         let location = ChromaLocationFacts(format).resolved
-        let is444 = EncodedVideoFacts(format).chroma == "444"
+        let encoded = EncodedVideoFacts(format)
+        let hdrMetadata = HDRMetadataFacts(format)
+        let is444 = encoded.chroma == "444"
         let chromaLocation = is444 ? "None" : location.name
         let chromaLocationAssumed = is444 ? false : location.assumed
 
@@ -331,11 +357,12 @@ public enum Probe {
         var warnings: [String] = []
         if fps == nil { warnings.append("nominal frame rate unavailable") }
 
-        // V1 refuses HDR rather than silently washing it out (decision 2026-11-28).
-        if tags.isHDR {
-            warnings.append("HDR source (PQ/HLG/BT.2020) — refused in V1 (simple conversion only)")
+        // PQ / HLG sources are readable: whether a recipe may convert them is `HDRPolicy`'s decision. Wide-gamut SDR
+        // (BT.2020 without an HDR transfer) is refused outright: nothing converts it.
+        if tags.isWideGamutSDR {
+            warnings.append("SDR source tagged BT.2020 (wide gamut without an HDR transfer) — not supported in this version")
         }
-        let supported = !tags.isHDR
+        let supported = !tags.isWideGamutSDR
 
         return ProbeReport(
             url: url.path,
@@ -363,7 +390,14 @@ public enum Probe {
             chromaLocation: chromaLocation,
             chromaLocationAssumed: chromaLocationAssumed,
             hasAlpha: (CMFormatDescriptionGetExtension(
-                format, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? NSNumber)?.boolValue ?? false
+                format, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? NSNumber)?.boolValue ?? false,
+            bitDepth: encoded.bitDepth,
+            chromaFormat: encoded.chroma,
+            hdrTransfer: tags.hdrTransfer,
+            wideGamutSDR: tags.isWideGamutSDR,
+            masteringDisplayColorVolume: hdrMetadata.masteringDisplay,
+            contentLightLevel: hdrMetadata.contentLight,
+            dolbyVision: hdrMetadata.dolbyVision
         )
     }
 }

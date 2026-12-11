@@ -21,9 +21,6 @@ public enum Plain {
     }
 
     public static func refusal(_ report: ProbeReport) -> String {
-        if report.warnings.contains(where: { $0.hasPrefix("HDR") }) {
-            return "HDR source — not supported in this version. Nothing will be written."
-        }
         return (report.warnings.first ?? "Not supported in this version") + ". Nothing will be written."
     }
 

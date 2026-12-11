@@ -70,6 +70,8 @@ public enum OutputCodec: String, Codable, Sendable, CaseIterable {
         }
     }
 
+    public var isProRes: Bool { self == .proRes422HQ || self == .proRes4444 || self == .proRes4444XQ }
+
     /// Containers this codec may be written into. ProRes is QuickTime-only;
     /// the writer's own `canAdd` is the final authority and is still consulted.
     public func isAllowed(in container: OutputContainer) -> Bool {
@@ -108,6 +110,16 @@ public enum OutputCodec: String, Codable, Sendable, CaseIterable {
                                      label: "y416", chroma: "444", bitDepth: 16, range: "video"),
             ]
         }
+    }
+}
+
+extension OutputCodec {
+    /// The candidates for a bit depth: HEVC at 10 bit takes the 10-bit 4:2:0 bi-planar format (HEVC Main10); every
+    /// other combination is `candidatePixelFormats`.
+    public func candidatePixelFormats(bitDepth: Int?) -> [PixelFormatCandidate] {
+        guard self == .hevc, bitDepth == 10 else { return candidatePixelFormats }
+        return [PixelFormatCandidate(osType: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                                     label: "x420", chroma: "420", bitDepth: 10, range: "video")]
     }
 }
 
@@ -250,12 +262,15 @@ public struct Recipe: Codable, Sendable, Equatable {
     public var bitrateMbps: Double?
     /// H.264 / HEVC maximum key-frame interval in seconds (0.1…60). Nil = auto = 2 s. Same refusal as the bitrate.
     public var keyframeIntervalSeconds: Double?
+    /// HEVC sample bit depth: 8 or 10. Nil = 8 (every recipe written before HDR). Refused (typed) for every other codec.
+    public var bitDepth: Int?
 
     public init(container: OutputContainer, codec: OutputCodec, audio: AudioMode = .passthrough,
                 colorTags: ColorTags = ColorTags(), conformFPS: Double? = nil,
                 crop: Crop? = nil, size: OutputSize? = nil, fit: FitMode = .fit,
                 trim: Trim? = nil, copyVideo: Bool = false,
-                bitrateMbps: Double? = nil, keyframeIntervalSeconds: Double? = nil) {
+                bitrateMbps: Double? = nil, keyframeIntervalSeconds: Double? = nil, bitDepth: Int? = nil) {
+        self.bitDepth = bitDepth
         self.bitrateMbps = bitrateMbps
         self.keyframeIntervalSeconds = keyframeIntervalSeconds
         self.container = container
@@ -271,7 +286,7 @@ public struct Recipe: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case container, codec, audio, colorTags, conformFPS, crop, size, fit, trim, copyVideo, bitrateMbps, keyframeIntervalSeconds
+        case container, codec, audio, colorTags, conformFPS, crop, size, fit, trim, copyVideo, bitrateMbps, keyframeIntervalSeconds, bitDepth
     }
 
     /// Older recipes have no geometry, trim, copy or rate-control keys: they decode as identity / auto.
@@ -289,6 +304,7 @@ public struct Recipe: Codable, Sendable, Equatable {
         copyVideo = try c.decodeIfPresent(Bool.self, forKey: .copyVideo) ?? false
         bitrateMbps = try c.decodeIfPresent(Double.self, forKey: .bitrateMbps)
         keyframeIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .keyframeIntervalSeconds)
+        bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth)
     }
 }
 

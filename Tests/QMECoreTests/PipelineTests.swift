@@ -102,27 +102,6 @@ final class PipelineTests: XCTestCase {
         assertNoNewFiles(before)
     }
 
-    func testHDRSourcesRefusedAndNothingWritten() async throws {
-        let pq = (primaries: AVVideoColorPrimaries_ITU_R_2020, transfer: AVVideoTransferFunction_SMPTE_ST_2084_PQ,
-                  matrix: AVVideoYCbCrMatrix_ITU_R_2020)
-        let hlg = (primaries: AVVideoColorPrimaries_ITU_R_2020, transfer: AVVideoTransferFunction_ITU_R_2100_HLG,
-                   matrix: AVVideoYCbCrMatrix_ITU_R_2020)
-        for (name, t) in [("pq.mov", pq), ("hlg.mov", hlg)] {
-            let source = try await makeSource(name) { $0.tags = t }
-            let report = try await Pipeline.probe(source)
-            XCTAssertFalse(report.supported, name)
-            let before = listing(dir)
-            do {
-                _ = try await Pipeline.convert(url: source, recipe: Recipe(container: .mov, codec: .proRes422HQ),
-                                               destination: url("out-\(name)"))
-                XCTFail("\(name) must be refused")
-            } catch PipelineError.unsupportedSource {
-                // expected
-            }
-            assertNoNewFiles(before)
-        }
-    }
-
     // MARK: - Edit lists
 
     /// Edit-list fixture: 120-frame base clip (4 s @ 30 fps), with the given

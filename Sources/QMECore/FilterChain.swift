@@ -15,6 +15,10 @@ import CoreMedia
 //                   (letterbox) R'G'B' = 0, i.e. exact video-range black
 //   5. encode C   — output-matrix chroma, box average over the subsampled footprint
 //
+// Light domain: for a PQ or HLG source the decode pass converts R'G'B' to linear light and the encode pass converts
+// back, so both resamples average light, not code values; their output is limited to the range of the samples they
+// read (no overshoot, no negative lobe). Chroma planes are still resampled as Y'CbCr, the usual encoding domain.
+//
 // Chroma siting (R4): the decode side reads chroma at the SOURCE siting and the encode
 // side writes it at the OUTPUT siting (ColorMath.Siting: Left, Center, TopLeft). A
 // co-sited axis is upsampled with Lanczos-3 around the luma sample and downsampled with
@@ -105,6 +109,7 @@ struct ChainBufferLayout: Equatable {
     static func of(_ osType: OSType) -> ChainBufferLayout? {
         switch osType {
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: return .init(osType: osType, bits: 8, subX: 2, subY: 2)
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange: return .init(osType: osType, bits: 10, subX: 2, subY: 2)
         case kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange: return .init(osType: osType, bits: 10, subX: 2, subY: 1)
         case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange: return .init(osType: osType, bits: 10, subX: 1, subY: 1)
         default: return nil
@@ -120,11 +125,13 @@ private struct DecodeParams {
     var yOff: Float, yRng: Float, cOff: Float, cRng: Float
     var kr: Float, kb: Float
     var shiftX: Float, shiftY: Float
+    var light: UInt32
 }
 
 private struct ResampleParams {
     var srcLen: UInt32, dstLen: UInt32
     var origin: Float, scale: Float
+    var clampToRange: UInt32
 }
 
 private struct EncodeParams {
@@ -134,6 +141,7 @@ private struct EncodeParams {
     var writeMul: Float, writeDiv: Float
     var kr: Float, kb: Float
     var cositedX: UInt32, cositedY: UInt32
+    var light: UInt32
 }
 
 /// One chain instance per conversion. `process` is synchronous (one command
@@ -164,7 +172,8 @@ final class FilterChain: @unchecked Sendable {
     init(geometry: ChainGeometry, sourceFormat: OSType, destinationFormat: OSType,
          sourceMatrix: ColorMath.Matrix, destinationMatrix: ColorMath.Matrix,
          sourceSiting: ColorMath.Siting = .left,
-         destinationSiting: ColorMath.Siting = ColorMath.outputSiting) throws {
+         destinationSiting: ColorMath.Siting = ColorMath.outputSiting,
+         light: ColorMath.ResampleLight = .signal) throws {
         guard let sl = ChainBufferLayout.of(sourceFormat), let dl = ChainBufferLayout.of(destinationFormat) else {
             throw PipelineError.filterChainUnavailable("pixel format \(fourccString(sourceFormat))/\(fourccString(destinationFormat)) is not supported by the Metal chain")
         }
@@ -229,11 +238,13 @@ final class FilterChain: @unchecked Sendable {
             readMul: sl.bits == 8 ? 255 : 65535, readDiv: sl.bits == 8 ? 1 : 64,
             yOff: Float(sq.yOffset), yRng: Float(sq.yRange), cOff: Float(sq.cOffset), cRng: Float(sq.cRange),
             kr: Float(sourceMatrix.kr), kb: Float(sourceMatrix.kb),
-            shiftX: Float(sourceSiting.shiftX), shiftY: Float(sourceSiting.shiftY))
+            shiftX: Float(sourceSiting.shiftX), shiftY: Float(sourceSiting.shiftY), light: light.rawValue)
         resampleH = ResampleParams(srcLen: UInt32(geometry.cropW), dstLen: UInt32(geometry.contentW),
-                                   origin: Float(geometry.winX), scale: Float(geometry.winW / Double(geometry.contentW)))
+                                   origin: Float(geometry.winX), scale: Float(geometry.winW / Double(geometry.contentW)),
+                                   clampToRange: light == .signal ? 0 : 1)
         resampleV = ResampleParams(srcLen: UInt32(geometry.cropH), dstLen: UInt32(geometry.contentH),
-                                   origin: Float(geometry.winY), scale: Float(geometry.winH / Double(geometry.contentH)))
+                                   origin: Float(geometry.winY), scale: Float(geometry.winH / Double(geometry.contentH)),
+                                   clampToRange: light == .signal ? 0 : 1)
         encode = EncodeParams(
             outW: UInt32(geometry.outW), outH: UInt32(geometry.outH),
             contentW: UInt32(geometry.contentW), contentH: UInt32(geometry.contentH),
@@ -244,7 +255,8 @@ final class FilterChain: @unchecked Sendable {
             maxCode: Float(dq.maxCode),
             writeMul: dl.bits == 8 ? 1 : 64, writeDiv: dl.bits == 8 ? 255 : 65535,
             kr: Float(destinationMatrix.kr), kb: Float(destinationMatrix.kb),
-            cositedX: destinationSiting.cositedX ? 1 : 0, cositedY: destinationSiting.cositedY ? 1 : 0)
+            cositedX: destinationSiting.cositedX ? 1 : 0, cositedY: destinationSiting.cositedY ? 1 : 0,
+            light: light.rawValue)
     }
 
     /// Wraps one plane of an IOSurface-backed buffer as a Metal texture (no copy).

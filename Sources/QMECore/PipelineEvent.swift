@@ -72,7 +72,8 @@ extension PipelineError {
              .colorConversionUnsupported, .unsupportedChromaLocation, .trimInvalid, .trimDurationInvalid,
              .trimStartBeyondSource, .trimYieldsNoFrames, .audioChannelsUnsupported, .audioBitrateUnsupported,
              .audioTranscodeUnsupported, .remuxOptionConflict, .remuxAudioTranscodeUnsupported,
-             .rateControlUnsupported, .bitrateOutOfRange, .keyframeIntervalOutOfRange:
+             .rateControlUnsupported, .bitrateOutOfRange, .keyframeIntervalOutOfRange, .hdrNeedsTenBitOutput,
+             .hdrToSDRUnsupported, .hdrMatrixChangeUnsupported, .dolbyVisionBaseLayerUnsupported, .bitDepthUnsupported:
             return .plan
         case .readerFailed, .sourceFrameCountMismatch:
             return .read
@@ -82,7 +83,7 @@ extension PipelineError {
             return .write
         case .outputFormatMismatch, .frameCountMismatch, .durationMismatch, .audioMismatch, .colorTagsMismatch,
              .colorTagsUnreadable, .audioTrimRequiresTranscode, .conformMismatch, .remuxDataMismatch,
-             .keyframeIntervalExceeded:
+             .keyframeIntervalExceeded, .hdrMetadataMismatch:
             return .verify
         case .cancelled:
             return nil

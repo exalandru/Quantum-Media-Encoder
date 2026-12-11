@@ -87,6 +87,20 @@ public enum PipelineError: Error, Equatable {
     /// The destination folder stopped being writable (or never was). `partLeftAt` is set when the unfinished
     /// `.part` file could not be removed and is still there.
     case destinationNotWritable(folder: String, partLeftAt: String?)
+    // --- HDR ---
+    /// Verification: the HDR metadata of the output (mastering display, content light level, Dolby Vision record) is
+    /// not what the job must produce (`expected` / `actual` are hex or "none").
+    case hdrMetadataMismatch(field: String, expected: String, actual: String)
+    /// An HDR (PQ / HLG) source into an 8-bit output (H.264, HEVC 8-bit): the output cannot hold it.
+    case hdrNeedsTenBitOutput(transfer: String, codec: String)
+    /// An HDR source with a recipe that asks for an SDR transfer function (tone mapping is not available).
+    case hdrToSDRUnsupported
+    /// An HDR source with a recipe that asks for another YCbCr matrix.
+    case hdrMatrixChangeUnsupported
+    /// A Dolby Vision source whose base layer is not HDR10 / HLG compatible (profile 5, 7).
+    case dolbyVisionBaseLayerUnsupported(profile: Int)
+    /// A bit depth other than 8 / 10 for HEVC, or any bit depth for another codec.
+    case bitDepthUnsupported(codec: String, bitDepth: Int)
 }
 
 extension PipelineError: LocalizedError {
@@ -138,6 +152,12 @@ extension PipelineError: LocalizedError {
             let base = "The destination folder is not writable (permission lost or read-only): \(f)."
             if let left { return base + " The unfinished file could not be removed and is still at \(left); delete it by hand." }
             return base + " Nothing was kept."
+        case .hdrMetadataMismatch(let f, let e, let a): return "HDR metadata \(f) mismatch: expected \(e), output has \(a)"
+        case .hdrNeedsTenBitOutput(let t, let c): return "This file is HDR (\(t)). \(c) here is 8-bit and cannot hold it. Choose HEVC 10-bit or ProRes, or convert to SDR (not available in this version). Nothing will be written."
+        case .hdrToSDRUnsupported: return "HDR to SDR conversion (tone mapping) is not supported in this version. Nothing will be written."
+        case .hdrMatrixChangeUnsupported: return "This file is HDR: its colour matrix cannot be changed, because the colours would come out wrong. Keep the source matrix. Nothing will be written."
+        case .dolbyVisionBaseLayerUnsupported(let p): return "Dolby Vision profile \(p) has no HDR10/HLG base layer; converting it would give wrong colours. Nothing will be written."
+        case .bitDepthUnsupported(let c, let d): return "\(c) cannot be written at \(d) bits: only HEVC has a bit depth, 8 or 10."
         }
     }
 }
@@ -349,6 +369,7 @@ public enum Pipeline {
             conform = rate
         }
         try RateControl.validate(recipe)
+        try HDRPolicy.validateBitDepth(recipe)
         if recipe.copyVideo {
             try checkRemuxRecipe(recipe)
         } else {
@@ -368,6 +389,7 @@ public enum Pipeline {
         guard report.supported else {
             throw PipelineError.unsupportedSource(report.warnings.joined(separator: "; "))
         }
+        if let refusal = HDRPolicy.refusal(report: report, recipe: recipe) { throw refusal }
         if Task.isCancelled { throw PipelineError.cancelled }
         log.emit(.probe, Self.describe(source: report, url: url))
 
@@ -438,11 +460,19 @@ public enum Pipeline {
             parts.append(audio)
         } else { parts.append("no audio") }
         parts.append(r.assumedColorFields.isEmpty ? "colour declared" : "colour not declared: \(r.assumedColorFields.joined(separator: "/"))")
+        if let hdr = r.hdrTransfer {
+            var facts = "HDR \(hdr.label)"
+            if let depth = r.bitDepth { facts += " \(depth)-bit" }
+            facts += r.masteringDisplayColorVolume == nil ? ", no mastering display metadata" : ", mastering display metadata"
+            facts += r.contentLightLevel == nil ? ", no content light level" : ", content light level"
+            if let dv = r.dolbyVision { facts += ", Dolby Vision profile \(dv.profile)\(dv.blCompatibilityID.map { ".\($0)" } ?? "")" }
+            parts.append(facts)
+        }
         return "Source " + parts.joined(separator: ", ")
     }
 
     private static func describe(recipe r: Recipe, assumed: [String: String], assumedLabel: String?) -> String {
-        var parts = [r.copyVideo ? "copy video" : r.codec.displayName, "into \(r.container.rawValue.uppercased())", "audio \(r.audio.rawValue)"]
+        var parts = [r.copyVideo ? "copy video" : r.codec.displayName + (r.codec == .hevc && r.bitDepth == 10 ? " 10-bit" : ""), "into \(r.container.rawValue.uppercased())", "audio \(r.audio.rawValue)"]
         if let c = r.conformFPS { parts.append("conform \(Readable.fps(c))") }
         if let t = r.trim { parts.append("trim \(Readable.seconds(t.start.seconds)) + \(Readable.seconds(t.duration.seconds))") }
         if let crop = r.crop, !crop.isZero { parts.append("crop \(crop.left),\(crop.right),\(crop.top),\(crop.bottom)") }
@@ -478,7 +508,7 @@ public enum Pipeline {
         let fm = FileManager.default
         let part = partURL(for: p.destination)
 
-        let candidate = try await PixelFormatCapability.measure(codec: recipe.codec)
+        let candidate = try await PixelFormatCapability.measure(codec: recipe.codec, bitDepth: recipe.bitDepth)
         if Task.isCancelled { throw PipelineError.cancelled }
         if let requested = recipe.colorTags.range, requested != candidate.range {
             throw PipelineError.colorRangeConflict(requested: requested, produced: candidate.range)
@@ -541,6 +571,10 @@ public enum Pipeline {
                       let src = ColorMath.matrix(tag: sourceTags.matrix ?? expected.matrix) else {
                     throw PipelineError.colorConversionUnsupported(field: "matrix")
                 }
+                // BT.2020 belongs to HDR: for an SDR source the matrix conversion to or from it stays refused.
+                if report.hdrTransfer == nil, dst == ColorMath.bt2020 || src == ColorMath.bt2020 {
+                    throw PipelineError.colorConversionUnsupported(field: "matrix")
+                }
                 // Typed refusal before any file exists (the bypass path never resamples chroma).
                 var sourceSiting = ColorMath.Siting.left
                 if let declared = sourceLocation.declared {
@@ -551,7 +585,8 @@ public enum Pipeline {
                 }
                 chain = try FilterChain(geometry: resolved, sourceFormat: candidate.osType,
                                         destinationFormat: candidate.osType, sourceMatrix: src, destinationMatrix: dst,
-                                        sourceSiting: sourceSiting, destinationSiting: ColorMath.outputSiting)
+                                        sourceSiting: sourceSiting, destinationSiting: ColorMath.outputSiting,
+                                        light: report.hdrTransfer?.light ?? .signal)
                 geometry = resolved
                 if subsampled { outputChromaLocation = ColorMath.outputSiting.cvName }
             }
@@ -574,6 +609,18 @@ public enum Pipeline {
             p.log.emit(.filter, "Metal filter chain: \(steps.isEmpty ? "geometry" : steps.joined(separator: ", "))")
         } else {
             p.log.emit(.filter, "Filter chain bypassed: no crop, resize or matrix conversion; decoded frames go straight to the encoder")
+        }
+
+        if let hdr = report.hdrTransfer {
+            p.log.emit(.plan, "HDR \(hdr.label) is kept as HDR: same transfer function, primaries and matrix, 10-bit")
+            if let dv = report.dolbyVision {
+                p.log.emit(.plan, "Dolby Vision metadata (profile \(dv.profile)\(dv.blCompatibilityID.map { ".\($0)" } ?? "")) is not kept; the base layer is re-encoded as \(hdr.label) and no Dolby Vision record is written")
+            }
+            if report.masteringDisplayColorVolume == nil || report.contentLightLevel == nil {
+                let absent = [report.masteringDisplayColorVolume == nil ? "mastering display" : nil,
+                              report.contentLightLevel == nil ? "content light level" : nil].compactMap { $0 }
+                p.log.emit(.plan, "The source has no \(absent.joined(separator: " and ")) metadata: none is written (nothing is invented)")
+            }
         }
 
         try? fm.removeItem(at: part) // stale part of an earlier run; ours by name
@@ -608,13 +655,18 @@ public enum Pipeline {
                 AVVideoYCbCrMatrixKey: m,
             ]
         }
+        var compression: [String: Any] = [:]
         if let rate {
-            videoSettings[AVVideoCompressionPropertiesKey] = [
+            compression = [
                 AVVideoAverageBitRateKey: Int((rate.bitrateMbps * 1_000_000).rounded()),
                 AVVideoMaxKeyFrameIntervalKey: rate.keyframeFrames,
                 AVVideoMaxKeyFrameIntervalDurationKey: rate.keyframeSeconds,
-            ] as [String: Any]
+            ]
         }
+        compression.merge(HDROutput.compressionProperties(
+            codec: recipe.codec, bitDepth: recipe.bitDepth, hdr: report.hdrTransfer != nil,
+            mastering: report.masteringDisplayColorVolume, contentLight: report.contentLightLevel)) { _, new in new }
+        if !compression.isEmpty { videoSettings[AVVideoCompressionPropertiesKey] = compression }
         var encodeNote = "\(recipe.codec.displayName), pixel format \(candidate.label) (\(candidate.chroma), \(candidate.bitDepth.map { "\($0)-bit" } ?? "profile-defined depth"), \(candidate.range) range)"
         if let rate {
             encodeNote += ", average \(Readable.mbps(rate.bitrateMbps))\(rate.bitrateIsAuto ? " (auto)" : ""), "
@@ -998,6 +1050,16 @@ public enum Pipeline {
             throw PipelineError.colorTagsMismatch(field: "range", expected: candidate.range, actual: actual.range)
         }
         p.log.emit(.verify, "Colour tags primaries/transfer/matrix/range in the file are the ones that were asked for")
+        // HDR: the metadata of the file is the source's (or none when the source had none), and no Dolby Vision record.
+        if report.hdrTransfer != nil {
+            let written = HDRMetadataFacts(format)
+            for (field, want, got) in [("mastering display", report.masteringDisplayColorVolume, written.masteringDisplay),
+                                       ("content light level", report.contentLightLevel, written.contentLight),
+                                       ("Dolby Vision record", nil, written.dolbyVisionRecord)] where want != got {
+                throw PipelineError.hdrMetadataMismatch(field: field, expected: hex(want), actual: hex(got))
+            }
+            p.log.emit(.verify, "HDR metadata in the file is the source's (mastering display, content light level) and it has no Dolby Vision record")
+        }
 
         try await verifyAudio(output: output, p: p)
         p.log.emit(.verify, p.audioPlans.isEmpty ? "No audio tracks, none expected" : "Audio: \(p.audioPlans.count) track(s) present with the expected codec and length")
@@ -1206,6 +1268,10 @@ public enum Pipeline {
         p.log.emit(.plan, Self.describe(recipe: recipe, assumed: [:], assumedLabel: nil))
         p.log.emit(.filter, "Filter chain bypassed: the compressed video is copied, not decoded")
         p.log.emit(.encode, "No encoder: the compressed video samples are copied untouched (\(sourceCodec))")
+        if report.hdrTransfer != nil {
+            p.log.emit(.encode, "HDR \(report.hdrTransfer?.label ?? "") video copied as it is: colour tags, mastering display metadata, content light level"
+                       + (report.dolbyVision == nil ? "" : " and the Dolby Vision record stay unchanged"))
+        }
         p.log.emit(.write, "Exporting into \(part.path) (renamed to \(p.destination.lastPathComponent) only after verification)")
         let gate = ProgressGate(p.progress)
         job.markStarted()
@@ -1246,6 +1312,11 @@ public enum Pipeline {
             writtenDuration: verified.duration, pixelFormat: 0,
             audioPassedThrough: !p.audioPlans.isEmpty, assumedColorFields: [], audioTranscoded: false,
             videoCopied: true, warnings: warnings)
+    }
+
+    /// Hex text of optional bytes for messages ("none" when absent).
+    static func hex(_ data: Data?) -> String {
+        data.map { $0.map { String(format: "%02x", $0) }.joined() } ?? "none"
     }
 
     /// Every copied compressed sample is a source sample, byte for byte, in the source's order.
@@ -1318,6 +1389,16 @@ public enum Pipeline {
         let d = format.videoDimensions, sd = p.sourceFormat.videoDimensions
         guard d.width == sd.width, d.height == sd.height else {
             throw PipelineError.outputFormatMismatch("size \(d.width)x\(d.height), expected \(sd.width)x\(sd.height)")
+        }
+        // An HDR copy keeps the mastering display, the content light level and the Dolby Vision record bit for bit.
+        if p.report.hdrTransfer != nil {
+            let source = HDRMetadataFacts(p.sourceFormat), copy = HDRMetadataFacts(format)
+            for (field, a, b) in [("mastering display", source.masteringDisplay, copy.masteringDisplay),
+                                  ("content light level", source.contentLight, copy.contentLight),
+                                  ("Dolby Vision record", source.dolbyVisionRecord, copy.dolbyVisionRecord)] where a != b {
+                throw PipelineError.hdrMetadataMismatch(field: field, expected: Self.hex(a), actual: Self.hex(b))
+            }
+            p.log.emit(.verify, "HDR metadata of the copy (mastering display, content light level, Dolby Vision record) is bit-identical to the source's")
         }
 
         let probed = try await Probe.probe(part)

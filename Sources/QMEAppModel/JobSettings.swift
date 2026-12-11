@@ -42,11 +42,14 @@ public struct JobSettings: Codable, Equatable, Sendable {
     public var bitrateMbps: Double?
     /// H.264 / HEVC maximum key-frame interval in seconds; nil = auto.
     public var keyframeIntervalSeconds: Double?
+    /// HEVC bit depth (8 or 10); nil = 8, and what every file written before HDR means.
+    public var bitDepth: Int?
 
     public init(codec: OutputCodec, container: OutputContainer, audio: AudioMode = .passthrough,
                 colorTags: ColorTags = ColorTags(), geometry: GeometrySettings = GeometrySettings(),
                 conformFPS: Double? = nil, copyVideo: Bool = false,
-                bitrateMbps: Double? = nil, keyframeIntervalSeconds: Double? = nil) {
+                bitrateMbps: Double? = nil, keyframeIntervalSeconds: Double? = nil, bitDepth: Int? = nil) {
+        self.bitDepth = bitDepth
         self.codec = codec; self.container = container; self.audio = audio
         self.colorTags = colorTags; self.geometry = geometry
         self.conformFPS = conformFPS; self.copyVideo = copyVideo
@@ -54,7 +57,7 @@ public struct JobSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case codec, container, audio, colorTags, geometry, conformFPS, copyVideo, bitrateMbps, keyframeIntervalSeconds
+        case codec, container, audio, colorTags, geometry, conformFPS, copyVideo, bitrateMbps, keyframeIntervalSeconds, bitDepth
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,6 +71,7 @@ public struct JobSettings: Codable, Equatable, Sendable {
         copyVideo = try c.decodeIfPresent(Bool.self, forKey: .copyVideo) ?? false
         bitrateMbps = try c.decodeIfPresent(Double.self, forKey: .bitrateMbps)
         keyframeIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .keyframeIntervalSeconds)
+        bitDepth = try c.decodeIfPresent(Int.self, forKey: .bitDepth)
     }
 
     /// Rate control applies to H.264 / HEVC re-encodes only (ProRes has a fixed data rate, a copy has none).
@@ -98,7 +102,7 @@ public struct JobSettings: Codable, Equatable, Sendable {
         }
         return Recipe(container: container, codec: codec, audio: audio, colorTags: colorTags,
                       conformFPS: conformFPS, crop: crop, size: size, fit: g.fit, trim: cut,
-                      bitrateMbps: bitrateMbps, keyframeIntervalSeconds: keyframeIntervalSeconds)
+                      bitrateMbps: bitrateMbps, keyframeIntervalSeconds: keyframeIntervalSeconds, bitDepth: bitDepth)
     }
 }
 
@@ -115,7 +119,6 @@ extension OutputCodec {
         case .hevc: "HEVC"
         }
     }
-    public var isProRes: Bool { self == .proRes422HQ || self == .proRes4444 || self == .proRes4444XQ }
 
     /// "10-bit 4:2:2" etc. from the first (best) candidate pixel format: a fact of the codec.
     public var pixelFormatFact: String {

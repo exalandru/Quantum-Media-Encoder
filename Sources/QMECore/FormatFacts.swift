@@ -34,11 +34,94 @@ struct VideoColorFacts: Equatable, Sendable {
             fd, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? NSNumber)?.boolValue
     }
 
-    var isHDR: Bool {
-        transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
-            || transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
-            || primaries == (kCVImageBufferColorPrimaries_ITU_R_2020 as String)
+    /// PQ or HLG when the transfer function says so; nil for every other (or absent) transfer.
+    var hdrTransfer: HDRTransfer? {
+        if transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String) { return .pq }
+        if transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) { return .hlg }
+        return nil
+    }
+
+    /// BT.2020 primaries or matrix declared WITHOUT an HDR transfer: wide-gamut SDR, a different thing from HDR.
+    var isWideGamutSDR: Bool {
+        guard hdrTransfer == nil else { return false }
+        return primaries == (kCVImageBufferColorPrimaries_ITU_R_2020 as String)
             || matrix == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+    }
+}
+
+/// The HDR transfer function of a source (what its transfer tag says).
+public enum HDRTransfer: String, Codable, Sendable, Equatable {
+    case pq, hlg
+
+    /// "PQ" / "HLG".
+    public var label: String { self == .pq ? "PQ" : "HLG" }
+
+    /// The domain the filter chain resamples a source of this transfer function in.
+    var light: ColorMath.ResampleLight { self == .pq ? .pq : .hlg }
+
+    /// The CoreVideo / AVFoundation transfer-function tag.
+    var tag: String {
+        (self == .pq ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_2100_HLG) as String
+    }
+}
+
+/// The Dolby Vision configuration record (`dvcC` / `dvvC` / `dvwC`) of a sample description.
+public struct DolbyVisionConfig: Codable, Equatable, Sendable {
+    /// The atom the record came from ("dvcC", "dvvC", "dvwC").
+    public var box: String
+    public var profile: Int
+    public var level: Int
+    public var rpuPresent: Bool
+    public var elPresent: Bool
+    public var blPresent: Bool
+    /// `dv_bl_signal_compatibility_id`: 0 none, 1 HDR10, 2 SDR, 4 HLG; nil when the record is too short to hold it.
+    public var blCompatibilityID: Int?
+
+    /// Parses the record: [0] major, [1] minor, then 16 bits profile(7) level(6) rpu(1) el(1) bl(1),
+    /// then the high 4 bits of the next byte are the base-layer compatibility id. Nil when shorter than 4 bytes.
+    static func parse(box: String, data: Data) -> DolbyVisionConfig? {
+        guard data.count >= 4 else { return nil }
+        let b = data.startIndex
+        let word = (Int(data[b + 2]) << 8) | Int(data[b + 3])
+        return DolbyVisionConfig(
+            box: box, profile: word >> 9, level: (word >> 3) & 0x3f,
+            rpuPresent: word & 0x4 != 0, elPresent: word & 0x2 != 0, blPresent: word & 0x1 != 0,
+            blCompatibilityID: data.count >= 5 ? Int(data[b + 4] >> 4) : nil)
+    }
+}
+
+/// HDR metadata a format description carries besides its colour tags: mastering display colour volume
+/// (ST 2086, 24 bytes), content light level (CTA-861.3, 4 bytes) and the Dolby Vision record. Raw bytes are
+/// kept as they are in the file, so they can be copied and compared exactly.
+struct HDRMetadataFacts: Equatable, Sendable {
+    var masteringDisplay: Data?
+    var contentLight: Data?
+    var dolbyVision: DolbyVisionConfig?
+    /// The configuration record exactly as stored (a copy must keep it bit for bit).
+    var dolbyVisionRecord: Data?
+
+    init(masteringDisplay: Data? = nil, contentLight: Data? = nil, dolbyVision: DolbyVisionConfig? = nil,
+         dolbyVisionRecord: Data? = nil) {
+        self.masteringDisplay = masteringDisplay
+        self.contentLight = contentLight
+        self.dolbyVision = dolbyVision
+        self.dolbyVisionRecord = dolbyVisionRecord
+    }
+
+    init(_ fd: CMFormatDescription) {
+        masteringDisplay = CMFormatDescriptionGetExtension(
+            fd, extensionKey: kCMFormatDescriptionExtension_MasteringDisplayColorVolume) as? Data
+        contentLight = CMFormatDescriptionGetExtension(
+            fd, extensionKey: kCMFormatDescriptionExtension_ContentLightLevelInfo) as? Data
+        let atoms = CMFormatDescriptionGetExtension(
+            fd, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any]
+        for box in ["dvcC", "dvvC", "dvwC"] {
+            if let data = atoms?[box] as? Data, let config = DolbyVisionConfig.parse(box: box, data: data) {
+                dolbyVision = config
+                dolbyVisionRecord = data
+                break
+            }
+        }
     }
 }
 
@@ -110,7 +193,7 @@ struct EncodedVideoFacts: Equatable, Sendable {
                 default: chroma = nil; bitDepth = nil
                 }
             }
-        case "hvc1", "hev1":
+        case "hvc1", "hev1", "dvh1", "dvhe":
             // hvcC: [16] chroma_format_idc (2 low bits), [17] luma depth - 8 (3 low bits).
             if let hvcC = atoms?["hvcC"] as? Data, hvcC.count >= 19 {
                 let base = hvcC.startIndex

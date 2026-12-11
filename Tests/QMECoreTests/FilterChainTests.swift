@@ -117,16 +117,18 @@ func readFrame(_ pb: CVPixelBuffer) -> TestFrame {
 }
 
 /// 1-D Lanczos-3 resample with normalised weights and clamped reads.
-private func resample1D(_ values: [Double], origin: Double, scale: Double, dstLen: Int) -> [Double] {
+private func resample1D(_ values: [Double], origin: Double, scale: Double, dstLen: Int, limitToRange: Bool = false) -> [Double] {
     (0..<dstLen).map { i in
         let (first, weights) = ColorMath.taps(index: i, origin: origin, scale: scale)
-        var acc = 0.0, sum = 0.0
+        var acc = 0.0, sum = 0.0, lowest = Double.infinity, highest = -Double.infinity
         for (k, w) in weights.enumerated() {
             let j = min(max(first + k, 0), values.count - 1)
             acc += w * values[j]
             sum += w
+            lowest = min(lowest, values[j]); highest = max(highest, values[j])
         }
-        return acc / sum
+        let result = acc / sum
+        return limitToRange ? min(max(result, lowest), highest) : result
     }
 }
 
@@ -158,8 +160,26 @@ func upsampleChroma(_ f: TestFrame, _ plane: [Double], siting: ColorMath.Siting)
 func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
                     source: ColorMath.Matrix, destination: ColorMath.Matrix,
                     sourceSiting: ColorMath.Siting = .left,
-                    destinationSiting: ColorMath.Siting = .left) -> TestFrame {
+                    destinationSiting: ColorMath.Siting = .left,
+                    light: ColorMath.ResampleLight = .signal) -> TestFrame {
     let q = ColorMath.Quant(bits: f.bits)
+    // Linear light of a non-linear signal value (independent Double formulas, see HDRFixtures).
+    func toLinear(_ v: Double) -> Double {
+        let e = min(max(v, 0), 1.1)
+        switch light {
+        case .signal: return v
+        case .pq: return pqEOTF(e) / 10000
+        case .hlg: return hlgInverseOETF(e)
+        }
+    }
+    func fromLinear(_ x: Double) -> Double {
+        let l = max(x, 0)
+        switch light {
+        case .signal: return x
+        case .pq: return pqInverseEOTF(l * 10000)
+        case .hlg: return hlgOETF(l)
+        }
+    }
     let cbFull = upsampleChroma(f, f.cb, siting: sourceSiting)
     let crFull = upsampleChroma(f, f.cr, siting: sourceSiting)
 
@@ -172,7 +192,7 @@ func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
             let cbn = (cbFull[Y * f.w + X] - q.cOffset) / q.cRange
             let crn = (crFull[Y * f.w + X] - q.cOffset) / q.cRange
             let c = ColorMath.yCbCrToRGB(yn, cbn, crn, source)
-            rgb[0][y * g.cropW + x] = c.r; rgb[1][y * g.cropW + x] = c.g; rgb[2][y * g.cropW + x] = c.b
+            rgb[0][y * g.cropW + x] = toLinear(c.r); rgb[1][y * g.cropW + x] = toLinear(c.g); rgb[2][y * g.cropW + x] = toLinear(c.b)
         }
     }
     // Horizontal then vertical resample into the content rectangle.
@@ -181,12 +201,12 @@ func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
         var wide = [Double](repeating: 0, count: g.contentW * g.cropH)
         for y in 0..<g.cropH {
             let row = Array(rgb[ch][(y * g.cropW)..<((y + 1) * g.cropW)])
-            let r = resample1D(row, origin: g.winX, scale: g.winW / Double(g.contentW), dstLen: g.contentW)
+            let r = resample1D(row, origin: g.winX, scale: g.winW / Double(g.contentW), dstLen: g.contentW, limitToRange: light != .signal)
             for x in 0..<g.contentW { wide[y * g.contentW + x] = r[x] }
         }
         for x in 0..<g.contentW {
             let col = (0..<g.cropH).map { wide[$0 * g.contentW + x] }
-            let r = resample1D(col, origin: g.winY, scale: g.winH / Double(g.contentH), dstLen: g.contentH)
+            let r = resample1D(col, origin: g.winY, scale: g.winH / Double(g.contentH), dstLen: g.contentH, limitToRange: light != .signal)
             for y in 0..<g.contentH { content[ch][y * g.contentW + x] = r[y] }
         }
     }
@@ -199,7 +219,7 @@ func referenceChain(_ f: TestFrame, geometry g: ChainGeometry,
             var px = (0.0, 0.0, 0.0)
             if cx >= 0, cy >= 0, cx < g.contentW, cy < g.contentH {
                 let i = cy * g.contentW + cx
-                px = (content[0][i], content[1][i], content[2][i])
+                px = (fromLinear(content[0][i]), fromLinear(content[1][i]), fromLinear(content[2][i]))
             }
             let v = ColorMath.rgbToYCbCr(px.0, px.1, px.2, destination)
             yccFull.append(v)
@@ -245,10 +265,11 @@ func psnr(_ a: TestFrame, _ b: TestFrame) -> Double {
 /// Runs the real Metal chain on CVPixelBuffers.
 func runChain(_ frame: TestFrame, osType: OSType, geometry g: ChainGeometry,
               source: ColorMath.Matrix, destination: ColorMath.Matrix,
-              sourceSiting: ColorMath.Siting = .left, destinationSiting: ColorMath.Siting = .left) throws -> TestFrame {
+              sourceSiting: ColorMath.Siting = .left, destinationSiting: ColorMath.Siting = .left,
+              light: ColorMath.ResampleLight = .signal) throws -> TestFrame {
     let chain = try FilterChain(geometry: g, sourceFormat: osType, destinationFormat: osType,
                                 sourceMatrix: source, destinationMatrix: destination,
-                                sourceSiting: sourceSiting, destinationSiting: destinationSiting)
+                                sourceSiting: sourceSiting, destinationSiting: destinationSiting, light: light)
     let src = makeBuffer(frame, osType: osType)
     let dst = makeBuffer(solidFrame(osType: osType, w: g.outW, h: g.outH, y: 0, cb: 0, cr: 0), osType: osType)
     try chain.process(source: src, destination: dst)

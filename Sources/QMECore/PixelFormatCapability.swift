@@ -7,22 +7,27 @@ import CoreVideo
 /// (in contract order) it encodes one frame to a temporary file, finishes the
 /// writer, checks it completed, reads the file back and compares codec +
 /// stream pixel format against the candidate. The first candidate that is
-/// proven end to end wins; the result is cached per codec for the process.
+/// proven end to end wins; the result is cached per codec and bit depth for the process.
 enum PixelFormatCapability {
+    /// A codec at a bit depth (8 unless the recipe says 10).
+    private struct Key: Hashable {
+        let codec: OutputCodec
+        let bitDepth: Int
+    }
     private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var winners: [OutputCodec: PixelFormatCandidate] = [:]
-        func get(_ codec: OutputCodec) -> PixelFormatCandidate? {
+        private var winners: [Key: PixelFormatCandidate] = [:]
+        func get(_ key: Key) -> PixelFormatCandidate? {
             lock.lock(); defer { lock.unlock() }
-            return winners[codec]
+            return winners[key]
         }
-        func set(_ codec: OutputCodec, _ value: PixelFormatCandidate) {
+        func set(_ key: Key, _ value: PixelFormatCandidate) {
             lock.lock(); defer { lock.unlock() }
-            winners[codec] = value
+            winners[key] = value
         }
-        func clear(_ codec: OutputCodec) {
+        func clear() {
             lock.lock(); defer { lock.unlock() }
-            winners[codec] = nil
+            winners.removeAll()
         }
     }
     private static let cache = Cache()
@@ -42,45 +47,58 @@ enum PixelFormatCapability {
     }
     static var encodeAttempts: Int { attemptCounter.read() }
 
-    static func measure(codec: OutputCodec) async throws -> PixelFormatCandidate {
-        if let cached = cache.get(codec) { return cached }
-        let winner = try await measureUncached(codec: codec, candidates: codec.candidatePixelFormats)
-        cache.set(codec, winner)
+    static func measure(codec: OutputCodec, bitDepth: Int? = nil) async throws -> PixelFormatCandidate {
+        let key = Key(codec: codec, bitDepth: bitDepth ?? 8)
+        if let cached = cache.get(key) { return cached }
+        let winner = try await measureUncached(codec: codec, bitDepth: bitDepth,
+                                               candidates: codec.candidatePixelFormats(bitDepth: bitDepth))
+        cache.set(key, winner)
         return winner
     }
 
     /// Walks `candidates` in order; the first one proven end to end wins.
     /// Typed error when none is. (`candidates` is injectable for tests only.)
-    static func measureUncached(codec: OutputCodec, candidates: [PixelFormatCandidate]) async throws -> PixelFormatCandidate {
-        for candidate in candidates where await proves(candidate: candidate, codec: codec) {
+    static func measureUncached(codec: OutputCodec, bitDepth: Int? = nil,
+                                candidates: [PixelFormatCandidate]) async throws -> PixelFormatCandidate {
+        for candidate in candidates where await proves(candidate: candidate, codec: codec, bitDepth: bitDepth) {
             return candidate
         }
         throw PipelineError.pixelFormatUnsupported(codec: codec.rawValue, candidates: candidates.map(\.label))
     }
 
     /// Drops the cache (tests only).
-    static func resetCache() {
-        for codec in OutputCodec.allCases { cache.clear(codec) }
-    }
+    static func resetCache() { cache.clear() }
 
-    private static func proves(candidate: PixelFormatCandidate, codec: OutputCodec) async -> Bool {
+    private static func proves(candidate: PixelFormatCandidate, codec: OutputCodec, bitDepth: Int?) async -> Bool {
         attemptCounter.increment()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("qme-probe-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
         guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return false }
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        // HEVC at 10 bit is measured the way it is written: Main10, PQ / BT.2020 tags, no Dolby Vision record.
+        let tenBit = codec == .hevc && bitDepth == 10
+        var settings: [String: Any] = [
             AVVideoCodecKey: codec.fourcc,
             AVVideoWidthKey: probeWidth,
             AVVideoHeightKey: probeHeight,
-        ])
+        ]
+        if tenBit {
+            settings[AVVideoColorPropertiesKey] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+            ]
+            settings[AVVideoCompressionPropertiesKey] = HDROutput.compressionProperties(
+                codec: codec, bitDepth: bitDepth, hdr: true, mastering: nil, contentLight: nil)
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         guard writer.canAdd(input) else { return false }
         writer.add(input)
         guard writer.startWriting() else { return false }
         writer.startSession(atSourceTime: .zero)
 
-        guard let sample = makeSample(format: candidate.osType) else {
+        guard let sample = makeSample(format: candidate.osType, hdr: tenBit) else {
             writer.cancelWriting()
             return false
         }
@@ -112,12 +130,17 @@ enum PixelFormatCapability {
         return presentedSamples(of: track, segments: segments)?.frameCount == 1
     }
 
-    private static func makeSample(format: OSType) -> CMSampleBuffer? {
+    private static func makeSample(format: OSType, hdr: Bool) -> CMSampleBuffer? {
         var pixelBuffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
         guard CVPixelBufferCreate(kCFAllocatorDefault, probeWidth, probeHeight, format,
                                   attrs as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
               let pb = pixelBuffer else { return nil }
+        if hdr {
+            CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+            CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+            CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        }
         var formatDescription: CMFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(
             allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &formatDescription) == noErr,
