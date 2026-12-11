@@ -45,8 +45,8 @@ Single-command-buffer chain: format conversion → crop → scale → color matr
 2026-11-28); the chain keeps its pass structure so a LUT/tone-map pass is an
 addition, not a redesign. Shared math constants with goldens.
 
-HDR sources (HLG/PQ, incl. default iPhone recording) ⇒ explicit `Unsupported`
-refusal naming the reason.
+HDR sources (HLG/PQ, incl. default iPhone recording): superseded. They stay HDR
+(commit `5b7e937`); unsupported combinations get a typed refusal naming the reason.
 
 Gate: goldens per stage (synthetic vectors first, ffmpeg-as-offline-oracle
 second, on real files); color-tag invariants for every output format; HDR
@@ -152,7 +152,7 @@ HandBrake runs circles slower (hardware encode), v1 is done.
 
 ## Remaining non-guarantees (explicit)
 
-No MXF/XAVC/HLS/MKV, no HDR master outputs, no HDR source acceptance in v1
-(`Unsupported`), no LUT/log/tone-map in v1, no NLE project ingest, no upload
+No MXF/XAVC/HLS/MKV, no HDR master outputs, no HDR-to-SDR conversion in v1
+(HDR sources are kept as HDR), no LUT/log/tone-map in v1, no NLE project ingest, no upload
 destinations, no byte-exactness across macOS versions, no CLI until its phase.
 Loudness normalization (EBU R128) is out of v1 — simple levels/rename only.

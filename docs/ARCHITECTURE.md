@@ -21,8 +21,9 @@ sandboxing claim, no byte-identical outputs guaranteed across macOS versions
 (VideoToolbox rate control may evolve; frame count, duration and tags are the
 guarantees). No color transforms beyond matrix in V1 (decision 2026-11-28):
 3D LUTs, log workflows and HDR tone-mapping are deferred to their own phase;
-HDR sources (HLG/PQ, incl. default iPhone recording) are refused with
-`Unsupported` rather than silently washed out.
+HDR sources (HLG/PQ, incl. default iPhone recording) stay HDR: copied, or
+re-encoded to ProRes or 10-bit HEVC (commit `5b7e937`). Unsupported combinations are refused with a typed
+message before any file is written.
 
 ## Stack and targets
 
@@ -94,7 +95,7 @@ Key mechanism choices:
 V1 color scope (decided 2026-11-28): simple conversion only — format, scale,
 crop, matrix, tags. 3D LUTs, log workflows (S-Log3/C-Log → Rec.709) and tone-
 mapping return as their own phase when real usage demands; HDR sources are
-`Unsupported` until then. iPhone HDR material will be the falsifier that
+kept as HDR (commit `5b7e937`), and HDR-to-SDR tone-mapping is that deferred phase. iPhone HDR material will be the falsifier that
 schedules that phase.
 
 ## Rules added in R1a (engine fixes for v1)
