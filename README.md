@@ -61,7 +61,7 @@ conversions or watch folders yet. 10-bit HEVC output exists in the engine but no
 ## Install
 
 1. Download `Quantum-Media-Encoder-1.1.0.dmg`, open it and drag **Quantum Media Encoder** onto **Applications**.
-2. The app is not notarized yet. The first time, right-click it and choose **Open**, or clear the quarantine flag once
+2. The app is not notarized yet. The first time, macOS will refuse to open it: go to **System Settings › Privacy & Security** and click **Open Anyway** (shown after the first launch attempt), or clear the quarantine flag once
    with `xattr -dr com.apple.quarantine "/Applications/Quantum Media Encoder.app"`.
 3. Launch it and drop a video on the window.
 
