@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import CoreVideo
 import QMECore
 import QMEAppModel
+import QuantumUpdates
 
 enum QueueFilter: String, CaseIterable, Identifiable {
     case all = "All", active = "Active", done = "Done", failed = "Failed"
@@ -15,6 +16,9 @@ enum QueueFilter: String, CaseIterable, Identifiable {
 @Observable
 final class AppModel: ProbeSink {
     static let shared = AppModel()
+    /// The quiet "Update available" item of the status bar (QuantumUpdates: daily, background, silent offline). QME has no settings
+    /// pane: `defaults write com.exalandru.qme quantum.updateCheck.enabled -bool NO` turns the check off.
+    @ObservationIgnored let updates = UpdateNotifier.standard(app: .qme)
 
     var jobs: [Job] = []
     var selection: Set<UUID> = []

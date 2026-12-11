@@ -1,5 +1,7 @@
 import SwiftUI
+import AppKit
 import QMEAppModel
+import QuantumUpdates
 
 struct MainView: View {
     @Bindable var model: AppModel
@@ -21,6 +23,7 @@ struct MainView: View {
             StatusBarView(model: model)
         }
         .background(Theme.bg)
+        .onAppear { model.updates.start() }
         // Mockup: the window behind the sheet stays legible, lightly blurred (CSS blur 3px).
         .blur(radius: model.importSheet == nil && !model.presetManagerOpen && model.diagnosticsJob == nil ? 0 : Theme.sheetBackdropBlur)
         .ignoresSafeArea()
@@ -78,6 +81,7 @@ struct StatusBarView: View {
         HStack(spacing: Theme.s2) {
             Text(summary)
             Spacer()
+            if let update = model.updates.available { UpdateNotice(notifier: model.updates, update: update) }
             Text("QME \(version)")
         }
         .font(Theme.fontXS())
@@ -96,5 +100,35 @@ struct StatusBarView: View {
             if n > 0 { parts.append("\(n) \(word)") }
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// "Update available": one small accent item in the status bar, no window. Click opens Quantum Portal when installed, else the
+/// app's download page; right-click hides this release's notice.
+struct UpdateNotice: View {
+    let notifier: UpdateNotifier
+    let update: AvailableUpdate
+
+    var body: some View {
+        Button {
+            switch notifier.destination {
+            case .portal:
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: QuantumPortal.bundleId) {
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+            case .downloadPage(let url): NSWorkspace.shared.open(url)
+            }
+        } label: {
+            HStack(spacing: Theme.s1) {
+                Image(systemName: "arrow.down.circle").font(.system(size: 11))
+                Text("Update available · \(update.version)")
+            }
+            .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.plain)
+        .help("Quantum Media Encoder \(update.version) is available. Opens \(notifier.destination == .portal ? "Quantum Portal" : "the download page").")
+        .contextMenu { Button("Hide this notice") { notifier.dismiss() } }
+        .fixedSize().layoutPriority(2)   // never the part that gets truncated
+        .accessibilityIdentifier("status.update")
     }
 }

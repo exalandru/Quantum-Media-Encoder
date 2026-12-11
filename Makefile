@@ -4,6 +4,8 @@ DIST      := $(ROOT)/dist
 APPNAME   := Quantum Media Encoder.app
 # CFBundleVersion: one integer, the repo's commit count (monotonic on this branch). Override with BUILD=<n>.
 BUILD     ?= $(shell git -C "$(ROOT)" rev-list --count HEAD)
+# QuantumPrerelease: the test-version marker of this build (`rc.1`), read by the in-app update check. Empty for a final: `make app PRERELEASE=`.
+PRERELEASE ?= rc.1
 APP       := $(DIST)/$(APPNAME)
 
 .PHONY: help app dmg dmg-background dmg-preview test install run clean
@@ -26,7 +28,7 @@ app:
 	BIN=$$(swift build -c release --show-bin-path); \
 	  cp $$BIN/QMEApp "$(APP)/Contents/MacOS/QME"
 	test -n "$(BUILD)" || { echo "BUILD is empty (git rev-list --count HEAD failed)" >&2; exit 1; }
-	sed -e 's/__BUILD__/$(BUILD)/g' Info.plist > "$(APP)/Contents/Info.plist"
+	sed -e 's/__BUILD__/$(BUILD)/g' -e 's/__PRERELEASE__/$(PRERELEASE)/g' Info.plist > "$(APP)/Contents/Info.plist"
 	cp assets/icons/icon.icns "$(APP)/Contents/Resources/AppIcon.icns"
 	codesign --force --deep -s - "$(APP)"
 	@echo "built $(APP)"
