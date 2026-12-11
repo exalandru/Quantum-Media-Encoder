@@ -24,6 +24,11 @@ deliverables, using the hardware encoders of your Mac. Nothing is uploaded and t
     BT.601 below, and the card says so.
   - **Audio**: copy it untouched, convert it to AAC, or drop it.
   - **Copy video**: rewrap the video without re-encoding it, to trim or change container in seconds.
+- **Keep HDR as HDR.** HLG and PQ (HDR10) sources, iPhone HDR recordings included, can be rewrapped untouched with
+  **Copy video** (every tag, the mastering display and light-level metadata and any Dolby Vision record stay as they are),
+  or re-encoded to ProRes with the same transfer function, primaries and matrix and the source's HDR metadata carried over.
+  8-bit outputs (*H.264 — Review*, *HEVC — Delivery*) cannot hold HDR and refuse it with a message; converting HDR to SDR
+  (tone mapping) is not available. Re-encodes never write a Dolby Vision record.
 - **Start the queue and walk away.** Jobs run one at a time, in order. Pause whenever you like, and switch on
   **Keep Mac awake** so a long queue does not stop when the Mac goes idle. The queue is still there after you quit,
   and a job interrupted by a crash simply goes back to waiting.
@@ -49,12 +54,13 @@ deliverables, using the hardware encoders of your Mac. Nothing is uploaded and t
 - A Mac with Apple Silicon (M1 or later) running macOS 14 or newer.
 - Sources: anything macOS itself can play, in MOV, MP4 or M4V (H.264, HEVC, ProRes, ...).
 
-Not in this version: HDR sources (HLG, PQ / HDR10, including iPhone HDR recordings) and any clip tagged BT.2020 are
-refused with a message rather than converted wrongly; MXF, MKV and AVI files cannot be opened; there are no LUTs, log conversions or watch folders yet.
+Not in this version: HDR to SDR conversion (tone mapping), SDR clips tagged BT.2020 and Dolby Vision profiles 5 and 7 are
+refused with a message rather than converted wrongly; MXF, MKV and AVI files cannot be opened; there are no LUTs, log
+conversions or watch folders yet. 10-bit HEVC output exists in the engine but no built-in preset or inspector control selects it yet.
 
 ## Install
 
-1. Download `Quantum-Media-Encoder-1.0.0.dmg`, open it and drag **Quantum Media Encoder** onto **Applications**.
+1. Download `Quantum-Media-Encoder-1.1.0.dmg`, open it and drag **Quantum Media Encoder** onto **Applications**.
 2. The app is not notarized yet. The first time, right-click it and choose **Open**, or clear the quarantine flag once
    with `xattr -dr com.apple.quarantine "/Applications/Quantum Media Encoder.app"`.
 3. Launch it and drop a video on the window.
