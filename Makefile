@@ -8,7 +8,7 @@ BUILD     ?= $(shell git -C "$(ROOT)" rev-list --count HEAD)
 PRERELEASE ?= rc.1
 APP       := $(DIST)/$(APPNAME)
 
-.PHONY: help app dmg dmg-background dmg-preview test install run clean
+.PHONY: release help app dmg dmg-background dmg-preview test install run clean
 
 help:
 	@printf '%s\n' \
@@ -55,6 +55,12 @@ install: app
 
 run: app
 	open "$(APP)"
+
+# The only way to build what gets published: the kind of release is explicit (PRERELEASE=rc.N, or PRERELEASE= for a final), the tree is
+# committed, and ../QuantumKit sits on the tag of QUANTUMKIT_VERSION (scripts/release-guard.sh).
+release:
+	@scripts/release-guard.sh "$(origin PRERELEASE)"
+	$(MAKE) dmg
 
 clean:
 	rm -rf "$(DIST)" "$(ROOT)/.build"
