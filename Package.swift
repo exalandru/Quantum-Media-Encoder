@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Pure SwiftPM, no third-party dependency. The one package it takes is the suite's own QuantumKit, consumed by path (ADR 0004), and only
+// Pure SwiftPM, no third-party dependency (nothing checks this automatically). The one package it takes is the suite's own QuantumKit, consumed by path (ADR 0004), and only
 // its Foundation-only QuantumUpdates product (the "update available" check): no model store, no SwiftUI.
 // QMECore holds everything testable without a window (probe, recipe, pipeline);
 // QMEBench is the internal golden binary driving the same engine; the future

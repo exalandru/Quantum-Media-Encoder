@@ -49,19 +49,19 @@ final class HDRRefusalMatrixTests: XCTestCase {
     func testHDRIntoH264IsRefused() async throws {
         await assertRefused(try await hdrSource(.pq), Recipe(container: .mp4, codec: .h264),
                             .hdrNeedsTenBitOutput(transfer: "PQ", codec: "H.264"),
-                            "This file is HDR (PQ). H.264 here is 8-bit and cannot hold it. Choose HEVC 10-bit or ProRes, or convert to SDR (not available in this version). Nothing will be written.")
+                            "This file is HDR (PQ). H.264 here is 8-bit and cannot hold it. Choose a ProRes preset or Copy video. Nothing will be written.")
     }
 
     func testHLGIntoHEVCWithoutABitDepthIsRefusedAsEightBit() async throws {
         await assertRefused(try await hdrSource(.hlg), Recipe(container: .mp4, codec: .hevc),
                             .hdrNeedsTenBitOutput(transfer: "HLG", codec: "HEVC 8-bit"),
-                            "This file is HDR (HLG). HEVC 8-bit here is 8-bit and cannot hold it. Choose HEVC 10-bit or ProRes, or convert to SDR (not available in this version). Nothing will be written.")
+                            "This file is HDR (HLG). HEVC 8-bit here is 8-bit and cannot hold it. Choose a ProRes preset or Copy video. Nothing will be written.")
     }
 
     func testHDRIntoHEVCAtEightBitsIsRefused() async throws {
         await assertRefused(try await hdrSource(.pq), Recipe(container: .mov, codec: .hevc, bitDepth: 8),
                             .hdrNeedsTenBitOutput(transfer: "PQ", codec: "HEVC 8-bit"),
-                            "This file is HDR (PQ). HEVC 8-bit here is 8-bit and cannot hold it. Choose HEVC 10-bit or ProRes, or convert to SDR (not available in this version). Nothing will be written.")
+                            "This file is HDR (PQ). HEVC 8-bit here is 8-bit and cannot hold it. Choose a ProRes preset or Copy video. Nothing will be written.")
     }
 
     // MARK: colour changes

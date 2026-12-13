@@ -45,7 +45,9 @@ public struct StoredJob: Codable, Equatable, Sendable {
 }
 
 public struct QueueSnapshot: Codable, Equatable, Sendable {
-    public var version = 1
+    /// The format version this build writes and understands. A file with a higher one is never touched (`TolerantFileStore`).
+    public static let currentVersion = 1
+    public var version = QueueSnapshot.currentVersion
     public var jobs: [StoredJob]
     public init(jobs: [StoredJob]) { self.jobs = jobs }
 }

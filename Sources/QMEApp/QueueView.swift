@@ -10,6 +10,7 @@ struct QueueView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            StoreNoticeLines(notices: model.storeNotices).padding(.horizontal, Theme.s5)
             ScrollView {
                 LazyVStack(spacing: Theme.s3) {
                     let r = group([.running]), w = group([.waiting, .probing, .queued]), f = group([.done, .failed, .refused])

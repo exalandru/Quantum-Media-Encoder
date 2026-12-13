@@ -153,7 +153,7 @@ extension PipelineError: LocalizedError {
             if let left { return base + " The unfinished file could not be removed and is still at \(left); delete it by hand." }
             return base + " Nothing was kept."
         case .hdrMetadataMismatch(let f, let e, let a): return "HDR metadata \(f) mismatch: expected \(e), output has \(a)"
-        case .hdrNeedsTenBitOutput(let t, let c): return "This file is HDR (\(t)). \(c) here is 8-bit and cannot hold it. Choose HEVC 10-bit or ProRes, or convert to SDR (not available in this version). Nothing will be written."
+        case .hdrNeedsTenBitOutput(let t, let c): return "This file is HDR (\(t)). \(c) here is 8-bit and cannot hold it. Choose a ProRes preset or Copy video. Nothing will be written."
         case .hdrToSDRUnsupported: return "HDR to SDR conversion (tone mapping) is not supported in this version. Nothing will be written."
         case .hdrMatrixChangeUnsupported: return "This file is HDR: its colour matrix cannot be changed, because the colours would come out wrong. Keep the source matrix. Nothing will be written."
         case .dolbyVisionBaseLayerUnsupported(let p): return "Dolby Vision profile \(p) has no HDR10/HLG base layer; converting it would give wrong colours. Nothing will be written."
@@ -434,8 +434,8 @@ public enum Pipeline {
 
         // The encode path reads decoded frames in a pixel format without alpha and the writer is not given an alpha
         // mode, so a source alpha channel does not reach the output: said by name.
-        if report.hasAlpha && !recipe.copyVideo {
-            warnings.append("the source has an alpha channel; the \(recipe.codec.displayName) output is written without alpha (transparency is dropped)")
+        if let w = AlphaPolicy.engineWarning(sourceHasAlpha: report.hasAlpha, codec: recipe.codec, copyVideo: recipe.copyVideo) {
+            warnings.append(w)
         }
 
         let prepared = Prepared(

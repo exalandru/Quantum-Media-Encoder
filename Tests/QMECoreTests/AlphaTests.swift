@@ -41,8 +41,12 @@ final class AlphaTests: XCTestCase {
             let container: OutputContainer = codec == .h264 ? .mp4 : .mov
             let out = dir.appendingPathComponent("alpha-\(codec.rawValue).\(container.rawValue)")
             let result = try await Pipeline.convert(url: src, recipe: Recipe(container: container, codec: codec, audio: .none), destination: out)
-            XCTAssertTrue(result.warnings.contains(where: alphaWarning), "\(codec): \(result.warnings)")
-            XCTAssertTrue(result.warnings.contains { $0.contains(codec.displayName) }, "the warning names the output: \(result.warnings)")
+            if codec == .proRes4444 || codec == .proRes4444XQ {
+                XCTAssertTrue(result.warnings.contains(AlphaPolicy.transparencyNotKept), "\(codec): \(result.warnings)")
+            } else {
+                XCTAssertTrue(result.warnings.contains(where: alphaWarning), "\(codec): \(result.warnings)")
+                XCTAssertTrue(result.warnings.contains { $0.contains(codec.displayName) }, "the warning names the output: \(result.warnings)")
+            }
             let outFD = try await formatDescription(out)
             XCTAssertFalse(containsAlpha(outFD), "\(codec): the output really has no alpha")
         }
@@ -57,6 +61,7 @@ final class AlphaTests: XCTestCase {
             let out = dir.appendingPathComponent("o-\(src.lastPathComponent)")
             let result = try await Pipeline.convert(url: src, recipe: Recipe(container: .mov, codec: .proRes4444, audio: .none), destination: out)
             XCTAssertFalse(result.warnings.contains(where: alphaWarning), "\(src.lastPathComponent): \(result.warnings)")
+            XCTAssertFalse(result.warnings.contains(AlphaPolicy.transparencyNotKept), "\(src.lastPathComponent): \(result.warnings)")
         }
     }
 }

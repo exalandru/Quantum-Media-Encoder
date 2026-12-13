@@ -33,8 +33,10 @@ final class AppModel: ProbeSink {
     private(set) var presets = PresetLibrary()
     /// Where queue.json / presets.json live (`--store-dir <path>` overrides, a debug aid).
     @ObservationIgnored let storeDirectory: URL
-    @ObservationIgnored private let queueStore: JSONFileStore<QueueSnapshot>
-    @ObservationIgnored private let presetStore: JSONFileStore<PresetLibrary>
+    @ObservationIgnored private let queueStore: TolerantFileStore<StoredJob>
+    @ObservationIgnored private let presetStore: TolerantFileStore<Preset>
+    /// What the saved queue / presets could not give back (newer version, damaged file, unreadable entries): one line each.
+    var storeNotices: [String] = []
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var writeGate = WriteGate()
     private var anchor: UUID?
@@ -56,12 +58,15 @@ final class AppModel: ProbeSink {
         storeDirectory = StoreLocation.resolve(arguments: CommandLine.arguments, bundleID: Bundle.main.bundleIdentifier,
                                                applicationSupport: support)
         keepAwake = UserDefaults.standard.object(forKey: "keepMacAwake") as? Bool ?? true
-        queueStore = JSONFileStore(url: storeDirectory.appendingPathComponent("queue.json"))
-        presetStore = JSONFileStore(url: storeDirectory.appendingPathComponent("presets.json"))
+        queueStore = TolerantFileStore(url: storeDirectory.appendingPathComponent("queue.json"), arrayKey: "jobs",
+                                       version: QueueSnapshot.currentVersion, subject: .queue)
+        presetStore = TolerantFileStore(url: storeDirectory.appendingPathComponent("presets.json"), arrayKey: "user",
+                                        version: nil, subject: .presets)
         // Capture/QA aid: `--start-queue` starts the queue as soon as files arrive.
         if CommandLine.arguments.contains("--start-queue") { queueRunning = true }
-        presets = presetStore.load() ?? PresetLibrary()
+        presets = PresetLibrary(user: presetStore.load())
         restoreQueue()
+        storeNotices = [queueStore.notice, presetStore.notice].compactMap { $0 }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppModel.shared.saveNow() }
         }
@@ -71,7 +76,8 @@ final class AppModel: ProbeSink {
 
     /// Restores the persisted queue. Running state is not restored: the user starts the queue.
     private func restoreQueue() {
-        guard let snapshot = queueStore.load() else { return }
+        let snapshot = QueueSnapshot(jobs: queueStore.load())
+        guard !snapshot.jobs.isEmpty else { return }
         // A job that was running comes back waiting; the `.part` a killed process leaves behind is removed.
         let restored = LaunchRecovery.recover(snapshot, sourceExists: { FileManager.default.fileExists(atPath: $0) }).jobs
         var probes: [ProbeScheduler.Item] = []
@@ -100,11 +106,11 @@ final class AppModel: ProbeSink {
     func saveNow() {
         saveTask?.cancel()
         saveTask = nil
-        try? queueStore.save(QueueSnapshot(jobs: jobs.map(\.stored)))
+        try? queueStore.save(jobs.map(\.stored))
         writeGate.didWrite(at: Date())
     }
 
-    private func savePresets() { try? presetStore.save(presets) }
+    private func savePresets() { try? presetStore.save(presets.user) }
 
     // MARK: Derived
 

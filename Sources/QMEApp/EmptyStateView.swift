@@ -7,6 +7,7 @@ struct EmptyStateView: View {
 
     var body: some View {
         VStack(spacing: Theme.s4) {
+            StoreNoticeLines(notices: model.storeNotices)
             dropZone
             presetPick
             Text("Output goes next to each source as **name – codec.ext** · the original is never touched")
@@ -74,5 +75,16 @@ struct EmptyStateView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: Theme.dropW)
+    }
+}
+
+/// The saved queue / presets that this version could not give back: one plain line each, where the queue shows its empty state
+/// (and above the list when only some entries were unreadable).
+struct StoreNoticeLines: View {
+    let notices: [String]
+    var body: some View {
+        ForEach(notices, id: \.self) { text in
+            Text(text).font(Theme.fontSM()).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+        }
     }
 }

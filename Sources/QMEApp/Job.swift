@@ -101,6 +101,12 @@ final class Job: Identifiable {
         settings.recipe(sourceWidth: report?.width, sourceHeight: report?.height, trim: trim, sourceDuration: report?.duration)
     }
 
+    /// ProRes 4444 / 4444 XQ from a source with transparency: the output is opaque (v1 does not carry alpha).
+    var transparencyWarning: String? {
+        AlphaPolicy.warnsTransparencyLost(sourceHasAlpha: report?.hasAlpha ?? false, codec: settings.codec,
+                                          copyVideo: settings.copyVideo) ? AlphaPolicy.transparencyNotKept : nil
+    }
+
     var sourceFacts: SourceFacts? { report.map(SourceFacts.init) }
 
     /// Everything the engine would refuse for this job (empty = runnable). Needs the probe report for the source facts.

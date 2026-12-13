@@ -5,6 +5,8 @@
 Quantum Media Encoder (QME) is a native macOS video encoder in the spirit of Apple Compressor: drop your clips, pick a
 preset, start the queue. It turns camera files, phone footage and NLE exports into ProRes masters or H.264 / HEVC
 deliverables, using the hardware encoders of your Mac. Nothing is uploaded and there is nothing else to install.
+Once a day QME asks `api.github.com` whether a newer release exists (one request that carries nothing about you or your files;
+it stays silent when you are offline). To turn it off, run `defaults write com.exalandru.qme quantum.updateCheck.enabled -bool NO`.
 
 ## What you can do
 
@@ -14,6 +16,7 @@ deliverables, using the hardware encoders of your Mac. Nothing is uploaded and t
 - **Pick a preset.** Five ship with the app: *ProRes 422 HQ — Master*, *ProRes 4444 — Master*,
   *ProRes 4444 XQ — Grade Master*, *HEVC — Delivery* and *H.264 — Review*. Save your own from any job, then rename,
   duplicate or delete them in the preset manager.
+  ProRes 4444 and 4444 XQ do not keep transparency: a source with an alpha channel comes out opaque, and its card says so.
 - **Adjust a job when you need to.** The inspector beside the queue edits the selected jobs:
   - **Trim** with In and Out points on a filmstrip, frame-accurate, audio cut to the sample.
   - **Frame rate**: keep the source timing, or conform variable frame rate footage (iPhone) to a constant rate.
@@ -81,7 +84,15 @@ macOS.
 
 ## Building from source
 
-You need Xcode, nothing else: QME uses only Apple's frameworks (AVFoundation, VideoToolbox, Metal, SwiftUI).
+You need Xcode 16 or later and the suite's shared package, QuantumKit, checked out **next to this folder**: the package
+refers to it as `../QuantumKit`.
+
+```sh
+git clone https://github.com/exalandru/Quantum-Kit.git QuantumKit   # a sibling of this repository, not inside it
+```
+
+QME itself uses only Apple's frameworks (AVFoundation, VideoToolbox, Metal, SwiftUI); the one thing it takes from QuantumKit is
+the update check.
 
 ```sh
 make app       # dist/Quantum Media Encoder.app

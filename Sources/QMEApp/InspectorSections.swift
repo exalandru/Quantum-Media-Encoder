@@ -179,7 +179,7 @@ struct InspectorSections: View {
                     model.setColor(primaries: nil, transfer: nil, matrix: .some(id == "rec709" ? Self.rec709M : nil))
                 }
             }
-            Hint("Tags are written as declared and verified on the finished file. HDR sources are refused in this version.")
+            Hint("Tags are written as declared and verified on the finished file. HDR sources keep their tags; they cannot be re-tagged or tone-mapped in this version.")
         }
         .disabled(locked).opacity(locked ? 0.5 : 1)
     }

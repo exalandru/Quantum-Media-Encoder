@@ -134,6 +134,7 @@ struct JobCard: View {
             if let rt = job.realtime { t.append(Tag(text: Fmt.realtime(rt), mono: true)) }
             if let left = job.secondsLeft { t.append(Tag(text: "\(TimeEstimate.format(left)) left", mono: true)) }
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
+            if let w = job.transparencyWarning { t.append(Tag(text: w, style: .warn)) }
             return t
         case .waiting, .probing, .queued:
             // Invalid settings: only the reasons (the queue skips the job until they are fixed).
@@ -146,6 +147,7 @@ struct JobCard: View {
                 .map { Tag(text: $0, mono: true) }
             t.append(Tag(text: job.destinationLabel, mono: true, truncate: true))
             if let text = job.assumedTagText { t.append(Self.assumedTag(text)) }
+            if let w = job.transparencyWarning { t.append(Tag(text: w, style: .warn)) }
             return t
         case .done:
             var t: [Tag] = []
@@ -160,6 +162,7 @@ struct JobCard: View {
             if let text = job.assumedTagText { t.append(Self.assumedTag(text)) }
             if let b = job.outputBytes { t.append(Tag(text: Fmt.bytes(b), mono: true)) }
             if let rt = job.realtime { t.append(Tag(text: Fmt.realtime(rt), mono: true)) }
+            if let w = job.transparencyWarning { t.append(Tag(text: w, style: .warn)) }
             return t
         case .failed, .refused: return nil
         }
