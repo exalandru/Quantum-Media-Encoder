@@ -30,7 +30,7 @@ app:
 	test -n "$(BUILD)" || { echo "BUILD is empty (git rev-list --count HEAD failed)" >&2; exit 1; }
 	sed -e 's/__BUILD__/$(BUILD)/g' -e 's/__PRERELEASE__/$(PRERELEASE)/g' Info.plist > "$(APP)/Contents/Info.plist"
 	cp assets/icons/icon.icns "$(APP)/Contents/Resources/AppIcon.icns"
-	codesign --force --deep -s - "$(APP)"
+	scripts/sign.sh app "$(APP)"
 	@echo "built $(APP)"
 
 dmg: app
@@ -57,10 +57,11 @@ run: app
 	open "$(APP)"
 
 # The only way to build what gets published: the kind of release is explicit (PRERELEASE=rc.N, or PRERELEASE= for a final), the tree is
-# committed, and ../QuantumKit sits on the tag of QUANTUMKIT_VERSION (scripts/release-guard.sh).
+# committed, and ../QuantumKit sits on the tag of QUANTUMKIT_VERSION (scripts/release-guard.sh). With QUANTUM_SIGN_IDENTITY set to a
+# Developer ID, the app and the image are signed with it, notarized and stapled (scripts/sign.sh); a final requires it.
 release:
 	@scripts/release-guard.sh "$(origin PRERELEASE)"
-	$(MAKE) dmg
+	QUANTUM_NOTARIZE=$${QUANTUM_SIGN_IDENTITY:+1} $(MAKE) dmg
 
 clean:
 	rm -rf "$(DIST)" "$(ROOT)/.build"
