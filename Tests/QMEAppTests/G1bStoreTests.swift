@@ -127,12 +127,12 @@ final class QueueStoreTests: XCTestCase {
     }
 
     func testStoreLocationDebugArgumentWins() {
-        let support = URL(fileURLWithPath: "/Users/u/Library/Application Support")
+        let support = URL(fileURLWithPath: "/tmp/u/Library/Application Support")
         XCTAssertEqual(StoreLocation.resolve(arguments: ["QME", "--store-dir", "/tmp/s"], bundleID: "b.id", applicationSupport: support).path, "/tmp/s")
         XCTAssertEqual(StoreLocation.resolve(arguments: ["QME"], bundleID: "b.id", applicationSupport: support).path,
-                       "/Users/u/Library/Application Support/b.id")
+                       "/tmp/u/Library/Application Support/b.id")
         XCTAssertEqual(StoreLocation.resolve(arguments: ["QME", "--store-dir"], bundleID: "b.id", applicationSupport: support).path,
-                       "/Users/u/Library/Application Support/b.id", "a dangling flag is ignored")
+                       "/tmp/u/Library/Application Support/b.id", "a dangling flag is ignored")
     }
 }
 

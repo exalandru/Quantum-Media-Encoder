@@ -181,9 +181,7 @@ schedules that phase.
   hover-overlay controls, two-tier right inspector (preset / destination /
   output card, then collapsible Video / Size & crop / Colour / Audio; a Trim section was added from
   `qme-inspector-e3.html`), stats as Tags, generous spacing, shadows+blur.
-- **Mockups are the contract**: main window = `.hermes/mockups/qme-main-v2.html`
+- **Approved mockups are the contract**: main window = mockup v2
   (approved 2026-11-29, supersedes the v1 main window); preset manager, watch
-  folders, diagnostics and history sheets = `.hermes/mockups/qme-main.html`
-  (v1, approved 2026-11-28); of those sheets only the preset manager and the Diagnostics sheet are built (watch
-  folders: v2; history: no code, `git grep -i history -- Sources` is empty). Size system, icon map and layout
-  rules: `.hermes/mockups/UI-DIRECTION.md`. Later UI regressions are judged against the mockups.
+  folders, diagnostics and history sheets = mockup v1 (approved 2026-11-28); of those sheets only the preset manager and the Diagnostics sheet are built (watch
+  folders: v2; history: no code, `git grep -i history -- Sources` is empty). Later UI regressions are judged against the mockups.

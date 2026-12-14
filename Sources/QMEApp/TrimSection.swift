@@ -4,7 +4,7 @@ import QMECore
 import QMEAppModel
 
 /// "Trim & frame rate": filmstrip range bar with In / Out handles, In / Out / Duration fields, "Whole file",
-/// frame-rate segmented + picker. Contract: .hermes/mockups/qme-inspector-e3.html.
+/// frame-rate segmented + picker.
 struct TrimFrameRateBody: View {
     let model: AppModel
     /// The job the controls show.

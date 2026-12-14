@@ -7,19 +7,18 @@ UI phases are gated on approved mockups: mockups are the contract.
 
 ## U0 — Mockups (blocks all code in U-phases)
 
-`.hermes/mockups/qme-main.html` + sheets: queue window (drop zone, large
+Mockup v1 (main window + sheets): queue window (drop zone, large
 thumbnails, per-job hover overlays, progress/tags), Recipe inspector (codec +
 profile + size/crop/fps + audio lane), presets manager, watch folders
-settings, job-detail sheet, error/diagnostic sheet. Theme tokens taken from the mockup's `:root` block (`Sources/QMEApp/Theme.swift:9`).
+settings, job-detail sheet, error/diagnostic sheet. Theme tokens: `Sources/QMEApp/Theme.swift`.
 
 Gate: user approves in the desktop preview; approved HTML recorded as the UI
 contract.
 
 **U0 approved 2026-11-28** — with the V1 simplification decided then: simple
 conversion only (scale/crop/matrix/tags); no LUTs, log or tone-map in v1.
-**Main window revised 2026-11-29**: `qme-main-v2.html` (empty state, queue,
-two-tier inspector) supersedes the v1 main window; v1 sheets stay. Rules in
-`.hermes/mockups/UI-DIRECTION.md`.
+**Main window revised 2026-11-29**: mockup v2 (empty state, queue,
+two-tier inspector) supersedes the v1 main window; v1 sheets stay.
 
 STOP if: a needed interaction has no vocabulary consistent with the approved mockups —
 design it in HTML first, never invent it in SwiftUI mid-build.
